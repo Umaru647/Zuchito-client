@@ -1,0 +1,238 @@
+name: Zuchito Client Release
+
+# Zuchito Client is a Rust workspace packaged with cargo-packager (not a Tauri
+# project: there is no package.json, src-tauri/ or tauri.conf.json), so this
+# workflow reuses the proven Windows NSIS packaging steps from
+# zuchito_nightly.yml / zuchito_release.yml and publishes the GitHub Release
+# with the preinstalled GitHub CLI instead of tauri-action.
+#
+# Trigger a release by pushing a version tag (for example v2.17.0), or run this
+# workflow manually from the Actions tab. The tag must match the version in
+# [workspace.package] in Cargo.toml.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (defaults to v<Cargo.toml workspace version>)'
+        required: false
+        type: string
+
+# Required so GITHUB_TOKEN can create the GitHub Release and upload assets.
+permissions:
+  contents: write
+
+concurrency:
+  group: zuchito-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build and publish Windows release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Match .github/actions/setup-rust so this workflow can reuse the
+          # fat-LTO release dependency cache built by zuchito_release.yml.
+          prefix-key: v1-rust
+          shared-key: release-cache
+          cache-on-failure: false
+
+      - name: Install cargo-packager
+        uses: ./.github/actions/install-cargo-tool
+        with:
+          tool: cargo-packager
+          version: 0.11.8
+
+      - name: Resolve and validate release version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSHED_TAG: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(sed -n -E '/^\[workspace\.package\]/,/^\[/ s/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -n1)"
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not read [workspace.package] version from Cargo.toml"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$PUSHED_TAG"
+          else
+            TAG="${INPUT_TAG:-v$VERSION}"
+            case "$TAG" in
+              v*) ;;
+              *) TAG="v$TAG" ;;
+            esac
+          fi
+
+          # Keep the tag and the version compiled into the app in sync. The
+          # launcher's update check compares the GitHub release tag_name with
+          # its own CARGO_PKG_VERSION, so a mismatched tag would either hide
+          # the update or advertise the wrong version.
+          if [ "${TAG#v}" != "$VERSION" ]; then
+            echo "::error::Release tag '$TAG' does not match [workspace.package] version '$VERSION' in Cargo.toml. Bump the version, commit and push it, then tag v$VERSION."
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Zuchito Client release: tag=$TAG, Cargo.toml version=$VERSION"
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --bin zuchito_app
+
+      - name: Stage app-local VC++ runtime
+        shell: bash
+        run: python distribution/windows/bundle-crt.py --arch x64
+
+      - name: Verify staged runtime is Microsoft-signed
+        shell: pwsh
+        run: |
+          $dlls = @(Get-ChildItem 'target/crt/*.dll')
+          if ($dlls.Count -eq 0) { Write-Error 'no CRT DLLs staged'; exit 1 }
+          foreach ($dll in $dlls) {
+            $sig = Get-AuthenticodeSignature $dll.FullName
+            Write-Host "$($dll.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              Write-Error "$($dll.Name) signature is $($sig.Status), refusing to ship it"
+              exit 1
+            }
+            if ($sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              Write-Error "$($dll.Name) is not signed by Microsoft"
+              exit 1
+            }
+          }
+
+      - name: Package NSIS installer
+        shell: bash
+        env:
+          CI: 'true'
+        run: |
+          set -euo pipefail
+          # Rust cache can restore target/release from an earlier build; remove any
+          # stale installer so the locate step only ever sees the fresh one.
+          rm -f target/release/*-setup.exe target/release/*.exe.sig
+          cargo packager -p zuchito_app --release --formats nsis --verbose
+
+      - name: Locate installer
+        id: installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          installers=(target/release/*-setup.exe)
+          if [ "${#installers[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one *-setup.exe in target/release, found ${#installers[@]}"
+            ls -la target/release || true
+            exit 1
+          fi
+          echo "path=${installers[0]}" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "${installers[0]}")" >> "$GITHUB_OUTPUT"
+          echo "Installer: ${installers[0]}"
+
+      - name: Smoke-test installer layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = 'C:\zuchito-smoke'
+          Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
+          $exe = Resolve-Path '${{ steps.installer.outputs.path }}'
+          # NSIS: /S is silent, /D= sets the install dir and must be the last arg.
+          $p = Start-Process -FilePath $exe -ArgumentList '/S', "/D=$dest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "installer exited $($p.ExitCode)"; exit 1 }
+
+          Write-Host '--- installed layout ---'
+          Get-ChildItem -Recurse $dest | ForEach-Object { Write-Host $_.FullName }
+
+          if (-not (Test-Path "$dest\zuchito_app.exe")) {
+            Write-Error "zuchito_app.exe is not at the root of $dest"
+            exit 1
+          }
+          foreach ($dll in @(Get-ChildItem 'target/crt/*.dll')) {
+            if (-not (Test-Path (Join-Path $dest $dll.Name))) {
+              Write-Error "$($dll.Name) did not land beside zuchito_app.exe - cargo-packager put resources elsewhere, so app-local CRT loading will not work"
+              exit 1
+            }
+          }
+          Write-Host "OK: $($(Get-ChildItem 'target/crt/*.dll').Count) CRT DLLs sit beside zuchito_app.exe"
+
+      - name: Collect release assets
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
+          INSTALLER_NAME: ${{ steps.installer.outputs.name }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          cp "$INSTALLER_PATH" "dist/$INSTALLER_NAME"
+          cp target/release/zuchito_app.exe "dist/zuchito_app_${VERSION}_x64.exe"
+          (cd dist && sha256sum zuchito_app_*.exe > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in dist/"
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading the rebuilt assets with --clobber."
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            # Publishing a draft left behind by an earlier interrupted run.
+            if [ "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true" ]; then
+              gh release edit "$TAG" --draft=false --latest
+            fi
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --target "$TARGET_SHA" \
+              --title "Zuchito Client $TAG" \
+              --notes "See the assets below to download and install this version of Zuchito Client." \
+              --generate-notes \
+              --latest
+          fi
+
+          echo "Published: $(gh release view "$TAG" --json url -q .url)"
+
+      - name: Write release summary
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          {
+            echo "### Zuchito Client $TAG released"
+            echo ""
+            gh release view "$TAG" --json url,assets --jq '"Release: " + .url, "", "Assets:", (.assets[] | "- " + .name + " (" + (.size | tostring) + " bytes)")'
+          } >> "$GITHUB_STEP_SUMMARY"

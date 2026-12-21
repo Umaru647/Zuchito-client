@@ -1,0 +1,6 @@
+/target
+.DS_Store
+/.idea
+Zuchito.iml
+
+/packages/zuchito_app/icons/generated/

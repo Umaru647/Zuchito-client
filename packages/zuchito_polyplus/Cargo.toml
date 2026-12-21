@@ -1,0 +1,48 @@
+[package]
+name = "zuchito_polyplus"
+description = "Poly+ playtime reporting"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+zuchito_auth.workspace = true
+zuchito_common.workspace = true
+zuchito_events.workspace = true
+zuchito_net.workspace = true
+polyio.workspace = true
+
+reqwest.workspace = true
+reqwest-websocket.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+futures-util.workspace = true
+tokio-util.workspace = true
+
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+image.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-tungstenite = { version = "=0.35.0", features = ["tokio-runtime"] }
+tokio = { workspace = true }

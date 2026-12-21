@@ -1,0 +1,47 @@
+[package]
+name = "zuchito_java"
+description = "Locating, probing and installing Java runtimes"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+zuchito_common.workspace = true
+zuchito_events.workspace = true
+zuchito_net.workspace = true
+polyio.workspace = true
+
+async-trait.workspace = true
+async-tempfile.workspace = true
+async_zip.workspace = true
+astral-tokio-tar.workspace = true
+futures-lite.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+
+reqwest.workspace = true
+url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

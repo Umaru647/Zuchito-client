@@ -1,0 +1,15 @@
+{
+  "name": "Christmas Light",
+  "radius_scale": 1.25,
+  "colors": {
+    "light": true,
+    "page": "#EEF4F0",
+    "page_elevated": "#F7FAF8",
+    "card": "#FFFFFF",
+    "component": "#E6F0EA",
+    "border": "#1B433230",
+    "text": "#10261D",
+    "text_secondary": "#4A6658",
+    "accent": "#C62828"
+  }
+}
