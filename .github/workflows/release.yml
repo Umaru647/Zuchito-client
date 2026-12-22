@@ -187,9 +187,8 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
+          # Publish only the NSIS setup exe; the raw app executable is not a release asset.
           cp "$INSTALLER_PATH" "dist/$INSTALLER_NAME"
-          cp target/release/zuchito_app.exe "dist/zuchito_app_${VERSION}_x64.exe"
-          (cd dist && sha256sum zuchito_app_*.exe > SHA256SUMS.txt)
           ls -la dist
 
       - name: Publish GitHub Release
