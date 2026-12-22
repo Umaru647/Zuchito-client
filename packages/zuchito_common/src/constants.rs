@@ -21,7 +21,7 @@ pub const CRASH_DATA_URL: &str =
     "https://raw.githubusercontent.com/Polyfrost/CrashData/refs/heads/main/crashes.json";
 
 pub const DISCORD_URL: &str = "https://discord.gg/eqvGAnxyME";
-pub const WEBSITE_URL: &str = "https://zuchito.pages.dev/";
+pub const WEBSITE_URL: &str = "https://zuchitoclient.pages.dev/";
 
 pub const SENTRY_DSN: &str = match option_env!("ZUCHITO_SENTRY_DSN") {
     Some(dsn) => dsn,

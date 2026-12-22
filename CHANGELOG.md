@@ -1,3 +1,9 @@
+## 2.17.1 (2026-12-22)
+
+### Fixes
+
+- Discord Rich Presence now opens the official Zuchito Client website instead of Polyfrost
+
 ## 2.17.0 (2026-12-22)
 
 ### Features

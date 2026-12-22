@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use discord_rich_presence::activity::{Activity, Assets, Button, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 
-use zuchito_common::constants::DISCORD_CLIENT_ID;
+use zuchito_common::constants::{DISCORD_CLIENT_ID, WEBSITE_URL};
 
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(60);
 
@@ -202,7 +202,7 @@ impl Worker {
             )
             .buttons(vec![Button::new(
                 self.strings.website_button.as_str(),
-                "https://polyfrost.org/",
+                WEBSITE_URL,
             )]);
 
         if let Err(err) = self.client.set_activity(activity) {
