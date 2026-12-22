@@ -33,6 +33,7 @@ fn is_sidebar_route(route: &Route) -> bool {
             | Route::SettingsSupport {}
             | Route::SettingsDeveloper {}
             | Route::SettingsChangelog {}
+            | Route::SettingsUpdates {}
     )
 }
 

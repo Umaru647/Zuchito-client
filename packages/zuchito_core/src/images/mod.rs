@@ -397,6 +397,22 @@ mod tests {
         let unknown = Bytes::from_static(b"RIFF\0\0\0\0WEBPVP8 ");
         assert_eq!(downscale_each(&unknown, &[384]), vec![Some(unknown.clone())]);
     }
+
+    #[tokio::test]
+    async fn fetch_guard_allows_only_the_current_proxy_origin_on_loopback() {
+        let proxy = zuchito_polyplus::proxy::configure("http://127.0.0.1:9").await;
+        let net = RequestClient::new(zuchito_net::NetConfig::default()).unwrap();
+
+        assert!(ensure_fetchable(&net, &format!("{proxy}/asset/832")).is_ok());
+
+        let port: u16 = proxy.rsplit(':').next().unwrap().parse().unwrap();
+        let other_port = format!("http://127.0.0.1:{}/asset/832", port.wrapping_add(1));
+        assert!(ensure_fetchable(&net, &other_port).is_err());
+        assert!(ensure_fetchable(&net, &format!("http://localhost:{port}/asset/832")).is_err());
+        assert!(ensure_fetchable(&net, "http://127.0.0.1:1/asset/832").is_err());
+        assert!(ensure_fetchable(&net, &format!("{proxy}.evil.test/asset/832")).is_err());
+        assert!(ensure_fetchable(&net, "https://example.com/asset/832").is_ok());
+    }
 }
 
 #[tracing::instrument(level = "debug", skip(net))]
@@ -407,9 +423,12 @@ fn ensure_fetchable(net: &RequestClient, url: &str) -> LauncherResult<reqwest::U
         return Err(refused(url, "unsupported scheme"));
     }
     // SSRF guard: refuse non-public hosts unless the user deliberately
-    // configured that host as the custom API endpoint / meta URL base,
-    // which is what makes `localhost` dev backends reachable
-    if !is_public_host(&parsed) && !net.config().allows_host(&parsed) {
+    // configured that host as the custom API endpoint / meta URL base, or
+    // it is the launcher's own Poly+ proxy origin serving `/asset/...`
+    if !is_public_host(&parsed)
+        && !net.config().allows_host(&parsed)
+        && !zuchito_polyplus::proxy::owns_origin(&parsed)
+    {
         return Err(refused(url, "host is not public"));
     }
 

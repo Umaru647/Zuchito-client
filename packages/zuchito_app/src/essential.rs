@@ -22,7 +22,7 @@ impl Eq for EssentialPackage {}
 pub const POLYPLUS: EssentialPackage = EssentialPackage {
     provider: ProviderId::Modrinth,
     project_id: "Iw9mZi4a",
-    name: "Poly+",
+    name: "Zuchito Client",
     disable_body: || t("zuchito.essential.polyplus.disable_body"),
     remove_body: || t("zuchito.essential.polyplus.remove_body"),
 };
@@ -43,7 +43,7 @@ mod tests {
     fn polyplus_is_essential_on_modrinth_only() {
         assert_eq!(
             lookup(ProviderId::Modrinth, "Iw9mZi4a").map(|p| p.name),
-            Some("Poly+")
+            Some("Zuchito Client")
         );
         assert!(lookup(ProviderId::CurseForge, "Iw9mZi4a").is_none());
         assert!(lookup(ProviderId::Local, "Iw9mZi4a").is_none());

@@ -15,7 +15,10 @@ use crate::platform::open_url;
 use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
 use crate::ui::border_all_color;
-use crate::view::onboarding::{onboarding_illustration, onboarding_page, step_heading};
+use crate::view::onboarding::{
+    onboarding_footer, onboarding_illustration, onboarding_page, onboarding_primary_button,
+    onboarding_secondary_button, step_heading,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum LegalTab {
@@ -146,8 +149,9 @@ fn panel(child: impl IntoElement) -> impl IntoElement {
         .width(Size::fill())
         .height(Size::px(220.))
         .content(Content::Flex)
-        .corner_radius(rounded(12.))
-        .background(colors::page_elevated())
+        .corner_radius(rounded(16.))
+        .overflow(Overflow::Clip)
+        .background(colors::card())
         .border(border_all_color(1., colors::component_border()))
         .child(child)
 }
@@ -284,40 +288,33 @@ fn terms_nav(
 ) -> Element {
     let mut on_accept = on_accept;
     let mut on_decline = on_decline;
-    rect()
-        .horizontal()
-        .width(Size::fill())
-        .main_align(Alignment::End)
-        .cross_align(Alignment::Center)
-        .spacing(12.)
-        .padding(Gaps::new(0., 40., 32., 40.))
-        .maybe_child(back.map(|route| {
-            Button::new()
-                .secondary()
-                .width(Size::px(128.))
-                .on_press(move |_| {
-                    let _ = RouterContext::get().replace(route.clone());
-                })
-                .text(t("zuchito.common.back"))
-                .into_element()
-        }))
-        .child(
-            Button::new()
-                .secondary()
-                .width(Size::px(140.))
-                .on_press(move |_| on_decline())
-                .text(t("zuchito.onboarding.terms.decline"))
-                .child(Icon::new(IconType::X).size(16.)),
-        )
-        .child(
-            Button::new()
-                .primary()
-                .width(Size::px(140.))
-                .enabled(accept_enabled)
-                .on_press(move |_| on_accept())
-                .text(t("zuchito.onboarding.terms.accept"))
-                .child(Icon::new(IconType::Check).size(16.)),
-        )
+    let mut footer = onboarding_footer();
+    if let Some(route) = back {
+        footer = footer.child(onboarding_secondary_button(
+            t("zuchito.common.back"),
+            116.,
+            true,
+            None,
+            move |_| {
+                let _ = RouterContext::get().replace(route.clone());
+            },
+        ));
+    }
+    footer
+        .child(onboarding_secondary_button(
+            t("zuchito.onboarding.terms.decline"),
+            132.,
+            true,
+            Some(IconType::X),
+            move |_| on_decline(),
+        ))
+        .child(onboarding_primary_button(
+            t("zuchito.onboarding.terms.accept"),
+            136.,
+            accept_enabled,
+            Some(IconType::Check),
+            move |_| on_accept(),
+        ))
         .into_element()
 }
 

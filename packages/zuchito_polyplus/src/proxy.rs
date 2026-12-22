@@ -7,7 +7,7 @@
 //! rewritten so that every cosmetic is owned, every price is zero, equipment
 //! persists locally, and checkouts complete without leaving the app.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -22,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio_rustls::TlsConnector;
+use uuid::Uuid;
 
 use crate::{base_url, set_base_url};
 
@@ -96,6 +97,25 @@ pub fn url() -> Option<String> {
 #[must_use]
 pub fn upstream_url() -> Option<String> {
     UPSTREAM.read().ok().and_then(|url| url.clone())
+}
+
+fn same_origin(a: &url::Url, b: &url::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Whether `target` is served by the launcher's own base endpoint: the
+/// running loopback proxy, or the upstream directly when the proxy could not
+/// start. Image loading permits this exact origin so `/asset/...` URLs keep
+/// working without opening loopback hosts in general.
+#[must_use]
+pub fn owns_origin(target: &url::Url) -> bool {
+    let own = url().or_else(upstream_url);
+    let Some(own) = own else {
+        return false;
+    };
+    url::Url::parse(&own).is_ok_and(|own| same_origin(&own, target))
 }
 
 /// The URL consent gating must look at.  Once the base URL is the loopback
@@ -761,6 +781,24 @@ async fn route_request(inner: &ProxyInner, head: &RequestHead, body: Vec<u8>) ->
     let path = head.path();
     let method = head.method.to_ascii_uppercase();
 
+    if (method == "GET" || method == "HEAD") && path.starts_with("/cosmetic-sync/asset/") {
+        let hash = path
+            .strip_prefix("/cosmetic-sync/asset/")
+            .and_then(|rest| rest.strip_suffix(".png"))
+            .filter(|hash| !hash.contains('/'));
+        return match hash.and_then(crate::cosmetic_sync::asset_bytes) {
+            Some(bytes) => HttpReply {
+                status: StatusCode::OK,
+                headers: vec![
+                    ("Content-Type".into(), "image/png".into()),
+                    ("Cache-Control".into(), "public, max-age=300".into()),
+                ],
+                body: bytes,
+            },
+            None => HttpReply::error(StatusCode::NOT_FOUND, "unknown cosmetic asset"),
+        };
+    }
+
     if method == "PUT" && path == "/cosmetics/player" {
         return match apply_equipment_update(inner, &body).await {
             Ok(()) => HttpReply {
@@ -784,7 +822,7 @@ async fn route_request(inner: &ProxyInner, head: &RequestHead, body: Vec<u8>) ->
             Ok(reply) => reply,
             Err(err) => {
                 tracing::warn!("[plus] local proxy could not build player cosmetics: {err}");
-                HttpReply::error(StatusCode::BAD_GATEWAY, "Poly+ upstream unavailable")
+                HttpReply::error(StatusCode::BAD_GATEWAY, "Zuchito upstream unavailable")
             }
         };
     }
@@ -797,7 +835,7 @@ async fn route_request(inner: &ProxyInner, head: &RequestHead, body: Vec<u8>) ->
         Ok(reply) => reply,
         Err(err) => {
             tracing::warn!("[plus] local proxy upstream request failed: {err}");
-            HttpReply::error(StatusCode::BAD_GATEWAY, "Poly+ upstream unavailable")
+            HttpReply::error(StatusCode::BAD_GATEWAY, "Zuchito upstream unavailable")
         }
     }
 }
@@ -844,6 +882,7 @@ async fn apply_equipment_update(inner: &ProxyInner, body: &[u8]) -> Result<(), S
         (snapshot, outfits)
     };
     save_state(&inner.state_path, &snapshot, &outfits).await;
+    crate::cosmetic_sync::on_equipment_changed();
     Ok(())
 }
 
@@ -898,6 +937,75 @@ async fn replace_local_equipment(inner: &ProxyInner, next: Equipment) {
     };
     let outfits = inner.outfits.lock().await.clone();
     save_state(&inner.state_path, &equipment, &outfits).await;
+    crate::cosmetic_sync::on_equipment_changed();
+}
+
+/// Replace the locally equipped cosmetics from the launcher (offline Wardrobe
+/// changes) and wake the cosmetic sync worker so the shared profile updates.
+pub async fn set_local_equipment(equipment: BTreeMap<String, i32>) {
+    let equipment: Equipment = equipment
+        .into_iter()
+        .filter_map(|(slot, id)| {
+            let slot = slot.trim().to_ascii_lowercase();
+            (!slot.is_empty() && slot.len() <= 64 && slot.is_ascii()).then_some((slot, id))
+        })
+        .collect();
+    let proxy = PROXY.lock().await.as_ref().cloned();
+    match proxy {
+        Some(proxy) => replace_local_equipment(&proxy.inner, equipment).await,
+        None => {
+            let path = equipment_path();
+            let (_, outfits) = load_state(&path);
+            save_state(&path, &equipment, &outfits).await;
+            crate::cosmetic_sync::on_equipment_changed();
+        }
+    }
+}
+
+/// Equip or unequip a single slot from the in-game websocket.  Returns the new
+/// local equipment snapshot so offline sessions can mirror it into their
+/// wardrobe file as well.
+pub async fn update_local_slot(slot: &str, id: Option<i32>) -> BTreeMap<String, i32> {
+    let slot = slot.trim().to_ascii_lowercase();
+    if slot.is_empty() || slot.len() > 64 || !slot.is_ascii() {
+        return BTreeMap::new();
+    }
+    let proxy = PROXY.lock().await.as_ref().cloned();
+    match proxy {
+        Some(proxy) => {
+            let map = {
+                let mut equipment = proxy.inner.equipment.lock().await;
+                match id {
+                    Some(id) => {
+                        equipment.insert(slot, id);
+                    }
+                    None => {
+                        equipment.remove(&slot);
+                    }
+                }
+                equipment.clone()
+            };
+            let outfits = proxy.inner.outfits.lock().await.clone();
+            save_state(&proxy.inner.state_path, &map, &outfits).await;
+            crate::cosmetic_sync::on_equipment_changed();
+            map
+        }
+        None => {
+            let path = equipment_path();
+            let (mut equipment, outfits) = load_state(&path);
+            match id {
+                Some(id) => {
+                    equipment.insert(slot, id);
+                }
+                None => {
+                    equipment.remove(&slot);
+                }
+            }
+            save_state(&path, &equipment, &outfits).await;
+            crate::cosmetic_sync::on_equipment_changed();
+            equipment
+        }
+    }
 }
 
 /// Outfits are stored upstream, but equipment ownership is local.  Mirror the
@@ -914,7 +1022,7 @@ async fn handle_outfits(
         Ok(reply) => reply,
         Err(err) => {
             tracing::warn!("[plus] local proxy upstream request failed: {err}");
-            return HttpReply::error(StatusCode::BAD_GATEWAY, "Poly+ upstream unavailable");
+            return HttpReply::error(StatusCode::BAD_GATEWAY, "Zuchito upstream unavailable");
         }
     };
     if !reply.status.is_success() {
@@ -1121,6 +1229,8 @@ fn zero_price_item(item: &mut Value) {
     };
     object.insert("base_price".into(), json!(0.0));
     object.insert("sale".into(), Value::Null);
+    // Items gated behind a Discord link unlock are owned locally too.
+    object.insert("unlock_link".into(), Value::Null);
     if let Some(variants) = object.get_mut("variants").and_then(Value::as_array_mut) {
         for variant in variants {
             if let Some(variant) = variant.as_object_mut() {
@@ -1269,11 +1379,558 @@ fn response_status_code(head: &[u8]) -> Option<u16> {
 trait UpstreamIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> UpstreamIo for T {}
 
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_WS_FRAME: usize = 8 * 1024 * 1024;
+const WS_SYNTHETIC_DELAY: Duration = Duration::from_millis(350);
+
+#[derive(Debug)]
+struct WsFrame {
+    fin: bool,
+    opcode: u8,
+    payload: Vec<u8>,
+}
+
+fn ws_accept_key(key: &str) -> String {
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+    let mut hasher = Sha1::new();
+    hasher.update(key.trim().as_bytes());
+    hasher.update(WS_GUID.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+}
+
+fn ws_encode_frame(fin: bool, opcode: u8, payload: &[u8], mask: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push((if fin { 0x80 } else { 0 }) | (opcode & 0x0f));
+    let mask_bit = if mask { 0x80 } else { 0 };
+    if payload.len() < 126 {
+        out.push(mask_bit | payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        out.push(mask_bit | 126);
+        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        out.push(mask_bit | 127);
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    if mask {
+        let key = rand::random::<u32>().to_be_bytes();
+        out.extend_from_slice(&key);
+        for (index, byte) in payload.iter().enumerate() {
+            out.push(byte ^ key[index % 4]);
+        }
+    } else {
+        out.extend_from_slice(payload);
+    }
+    out
+}
+
+async fn ws_write_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    fin: bool,
+    opcode: u8,
+    payload: &[u8],
+    mask: bool,
+) -> io::Result<()> {
+    let frame = ws_encode_frame(fin, opcode, payload, mask);
+    writer.write_all(&frame).await?;
+    writer.flush().await
+}
+
+async fn ws_write_json<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> io::Result<()> {
+    let payload = serde_json::to_vec(value).unwrap_or_default();
+    ws_write_frame(writer, true, 0x1, &payload, false).await
+}
+
+async fn ws_write_handshake<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    head: &RequestHead,
+) -> io::Result<()> {
+    let key = head.header("sec-websocket-key").unwrap_or_default();
+    let accept = ws_accept_key(key);
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    writer.write_all(response.as_bytes()).await?;
+    writer.flush().await
+}
+
+struct WsReader<S> {
+    stream: S,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl<S: AsyncRead + Unpin> WsReader<S> {
+    fn new(stream: S, initial: Vec<u8>) -> Self {
+        Self {
+            stream,
+            buf: initial,
+            pos: 0,
+        }
+    }
+
+    async fn fill(&mut self, want: usize) -> io::Result<()> {
+        while self.buf.len() - self.pos < want {
+            if self.pos >= self.buf.len() {
+                self.buf.clear();
+                self.pos = 0;
+            } else if self.pos > 8192 {
+                self.buf.drain(..self.pos);
+                self.pos = 0;
+            }
+            let mut tmp = [0u8; 8192];
+            let read = self.stream.read(&mut tmp).await?;
+            if read == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "websocket closed",
+                ));
+            }
+            self.buf.extend_from_slice(&tmp[..read]);
+        }
+        Ok(())
+    }
+
+    async fn take(&mut self, len: usize) -> io::Result<Vec<u8>> {
+        self.fill(len).await?;
+        let out = self.buf[self.pos..self.pos + len].to_vec();
+        self.pos += len;
+        Ok(out)
+    }
+
+    async fn frame(&mut self) -> io::Result<WsFrame> {
+        let head = self.take(2).await?;
+        let fin = head[0] & 0x80 != 0;
+        let opcode = head[0] & 0x0f;
+        let masked = head[1] & 0x80 != 0;
+        let len7 = head[1] & 0x7f;
+        let len = match len7 {
+            126 => {
+                let raw = self.take(2).await?;
+                u64::from(u16::from_be_bytes([raw[0], raw[1]]))
+            }
+            127 => {
+                let raw = self.take(8).await?;
+                u64::from_be_bytes(raw.try_into().unwrap_or([0; 8]))
+            }
+            n => u64::from(n),
+        };
+        if len > MAX_WS_FRAME as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "websocket frame too large",
+            ));
+        }
+        let mask = if masked {
+            let raw = self.take(4).await?;
+            Some([raw[0], raw[1], raw[2], raw[3]])
+        } else {
+            None
+        };
+        let mut payload = self.take(len as usize).await?;
+        if let Some(mask) = mask {
+            for (index, byte) in payload.iter_mut().enumerate() {
+                *byte ^= mask[index % 4];
+            }
+        }
+        Ok(WsFrame {
+            fin,
+            opcode,
+            payload,
+        })
+    }
+}
+
+fn account_for_request(head: &RequestHead) -> Option<zuchito_auth::MinecraftAccount> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(auth) = head.header("authorization") {
+        let auth = auth.trim();
+        candidates.push(auth.to_string());
+        for part in auth.split_whitespace() {
+            candidates.push(part.to_string());
+        }
+    }
+    for (_, value) in &head.headers {
+        let value = value.trim();
+        if !value.is_empty() {
+            candidates.push(value.to_string());
+        }
+    }
+    if let Some((_, query)) = head.target.split_once('?') {
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=')
+                && (key.eq_ignore_ascii_case("token")
+                    || key.eq_ignore_ascii_case("access_token"))
+            {
+                candidates.push(value.to_string());
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|candidate| !candidate.is_empty())
+        .find_map(|candidate| crate::api::account_for_token(&candidate))
+}
+
+fn packet_uuids(value: &Value) -> Vec<Uuid> {
+    value
+        .get("players")
+        .and_then(Value::as_array)
+        .map(|players| {
+            players
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn packet_slot(value: &Value) -> Option<String> {
+    let slot = value.get("slot")?.as_str()?.trim().to_ascii_lowercase();
+    (!slot.is_empty() && slot.len() <= 64 && slot.is_ascii()).then_some(slot)
+}
+
+fn packet_cosmetic_id(value: &Value) -> Option<i32> {
+    value
+        .get("cosmetic_id")
+        .and_then(Value::as_i64)
+        .and_then(|id| i32::try_from(id).ok())
+}
+
+fn packet_snapshot(uuids: &[Uuid], request_id: Option<i64>) -> Value {
+    let mut equipped = Map::new();
+    let mut colors = Map::new();
+    for uuid in uuids {
+        let Some(profile) = crate::cosmetic_sync::profile_for_uuid(*uuid) else {
+            continue;
+        };
+        let mut slots = Map::new();
+        for cosmetic in &profile.cosmetics {
+            slots.insert(cosmetic.slot.clone(), json!(cosmetic.cosmetic_id));
+        }
+        equipped.insert(uuid.to_string(), Value::Object(slots));
+        if let Some(color) = profile.particle_color {
+            colors.insert(uuid.to_string(), json!(color));
+        }
+    }
+    let mut snapshot = json!({
+        "type": "SubscriptionSnapshot",
+        "equipped": equipped,
+        "active_emotes": {},
+        "particle_colors": colors,
+    });
+    if let Some(request_id) = request_id {
+        snapshot["request_id"] = json!(request_id);
+    }
+    snapshot
+}
+
+fn packet_cosmetics_info(uuids: &[Uuid]) -> Value {
+    let mut cosmetics = Map::new();
+    for uuid in uuids {
+        if let Some(profile) = crate::cosmetic_sync::profile_for_uuid(*uuid) {
+            let ids: Vec<i32> = profile
+                .cosmetics
+                .iter()
+                .map(|cosmetic| cosmetic.cosmetic_id)
+                .collect();
+            cosmetics.insert(uuid.to_string(), json!(ids));
+        }
+    }
+    json!({
+        "type": "CosmeticsInfo",
+        "cosmetics": cosmetics,
+    })
+}
+
+async fn handle_offline_websocket(
+    mut conn: Conn,
+    head: &RequestHead,
+    account: zuchito_auth::MinecraftAccount,
+) -> io::Result<()> {
+    ws_write_handshake(&mut conn.stream, head).await?;
+    let leftover = conn.leftover();
+    let (read_half, mut writer) = tokio::io::split(conn.stream);
+    let mut reader = WsReader::new(read_half, leftover);
+    let mut updates = crate::cosmetic_sync::subscribe_updates();
+    let mut subscribed: HashSet<Uuid> = HashSet::new();
+    let local_uuid = account.id;
+
+    loop {
+        tokio::select! {
+            frame = reader.frame() => {
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(_) => break,
+                };
+                match frame.opcode {
+                    0x8 => {
+                        let _ = ws_write_frame(&mut writer, true, 0x8, &frame.payload, false).await;
+                        break;
+                    }
+                    0x9 => {
+                        let _ = ws_write_frame(&mut writer, true, 0xA, &frame.payload, false).await;
+                    }
+                    0x1 => {
+                        let Some(value) = serde_json::from_slice::<Value>(&frame.payload).ok() else {
+                            continue;
+                        };
+                        let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+                        match kind {
+                            "SubscribePlayers" | "GetActiveCosmetics" => {
+                                let uuids = packet_uuids(&value);
+                                if !uuids.is_empty() {
+                                    crate::cosmetic_sync::request_uuids(&uuids);
+                                    subscribed.extend(uuids.iter().copied());
+                                }
+                                let request_id = value.get("request_id").and_then(Value::as_i64);
+                                if kind == "GetActiveCosmetics" {
+                                    let info = packet_cosmetics_info(&uuids);
+                                    let _ = ws_write_json(&mut writer, &info).await;
+                                }
+                                let snapshot = packet_snapshot(&uuids, request_id);
+                                let _ = ws_write_json(&mut writer, &snapshot).await;
+                            }
+                            "UnsubscribePlayers" => {
+                                for uuid in packet_uuids(&value) {
+                                    subscribed.remove(&uuid);
+                                }
+                            }
+                            "SetEquippedCosmetic" => {
+                                let Some(slot) = packet_slot(&value) else {
+                                    continue;
+                                };
+                                let cosmetic_id = packet_cosmetic_id(&value);
+                                let equipment = update_local_slot(&slot, cosmetic_id).await;
+                                crate::cosmetic_sync::update_offline_equipped(account.id, &equipment);
+                                crate::cosmetic_sync::on_equipment_changed();
+                                let echo = json!({
+                                    "type": "PlayerCosmeticEquipped",
+                                    "player": local_uuid.to_string(),
+                                    "slot": slot,
+                                    "cosmetic_id": cosmetic_id,
+                                });
+                                let _ = ws_write_json(&mut writer, &echo).await;
+                            }
+                            "SetParticleColor" => {
+                                let color = value
+                                    .get("color")
+                                    .and_then(Value::as_i64)
+                                    .and_then(|color| i32::try_from(color).ok());
+                                crate::cosmetic_sync::update_offline_particle_color(account.id, color);
+                                crate::cosmetic_sync::on_equipment_changed();
+                                let echo = json!({
+                                    "type": "PlayerParticleColorChanged",
+                                    "player": local_uuid.to_string(),
+                                    "color": color,
+                                });
+                                let _ = ws_write_json(&mut writer, &echo).await;
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            update = updates.recv() => {
+                let Ok(profiles) = update else {
+                    continue;
+                };
+                let mut matched = Vec::new();
+                for uuid in &subscribed {
+                    if let Some(profile) = crate::cosmetic_sync::profile_for_uuid(*uuid)
+                        && profiles.iter().any(|updated| {
+                            updated.username.eq_ignore_ascii_case(&profile.username)
+                        })
+                    {
+                        matched.push(*uuid);
+                    }
+                }
+                if matched.is_empty() {
+                    continue;
+                }
+                let snapshot = packet_snapshot(&matched, None);
+                let _ = ws_write_json(&mut writer, &snapshot).await;
+                let info = packet_cosmetics_info(&matched);
+                let _ = ws_write_json(&mut writer, &info).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_online_websocket(
+    account: Option<zuchito_auth::MinecraftAccount>,
+    client_leftover: Vec<u8>,
+    upstream_leftover: Vec<u8>,
+    client_stream: TcpStream,
+    upstream_stream: Box<dyn UpstreamIo>,
+) -> io::Result<()> {
+    let (client_read, mut client_writer) = tokio::io::split(client_stream);
+    let (upstream_read, mut upstream_writer) = tokio::io::split(upstream_stream);
+    let mut client_reader = WsReader::new(client_read, client_leftover);
+    let mut upstream_reader = WsReader::new(upstream_read, upstream_leftover);
+    let mut updates = crate::cosmetic_sync::subscribe_updates();
+    let mut subscribed: HashSet<Uuid> = HashSet::new();
+    let (synthetic_tx, mut synthetic_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+
+    loop {
+        tokio::select! {
+            frame = client_reader.frame() => {
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(_) => break,
+                };
+                let value = if frame.opcode == 0x1 {
+                    serde_json::from_slice::<Value>(&frame.payload).ok()
+                } else {
+                    None
+                };
+                if ws_write_frame(
+                    &mut upstream_writer,
+                    frame.fin,
+                    frame.opcode,
+                    &frame.payload,
+                    true,
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+                if frame.opcode == 0x8 {
+                    break;
+                }
+                let Some(value) = value else {
+                    continue;
+                };
+                let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+                match kind {
+                    "SubscribePlayers" | "GetActiveCosmetics" => {
+                        let uuids = packet_uuids(&value);
+                        if uuids.is_empty() {
+                            continue;
+                        }
+                        crate::cosmetic_sync::request_uuids(&uuids);
+                        subscribed.extend(uuids.iter().copied());
+                        let request_id = value.get("request_id").and_then(Value::as_i64);
+                        let tx = synthetic_tx.clone();
+                        let task_uuids = uuids.clone();
+                        let get_active = kind == "GetActiveCosmetics";
+                        tokio::spawn(async move {
+                            tokio::time::sleep(WS_SYNTHETIC_DELAY).await;
+                            if get_active {
+                                let _ = tx.send(packet_cosmetics_info(&task_uuids));
+                            }
+                            let _ = tx.send(packet_snapshot(&task_uuids, request_id));
+                        });
+                    }
+                    "UnsubscribePlayers" => {
+                        for uuid in packet_uuids(&value) {
+                            subscribed.remove(&uuid);
+                        }
+                    }
+                    "SetEquippedCosmetic" => {
+                        if let Some(slot) = packet_slot(&value) {
+                            let cosmetic_id = packet_cosmetic_id(&value);
+                            let equipment = update_local_slot(&slot, cosmetic_id).await;
+                            if let Some(account) = account.as_ref() {
+                                if account.is_offline() {
+                                    crate::cosmetic_sync::update_offline_equipped(
+                                        account.id,
+                                        &equipment,
+                                    );
+                                }
+                                crate::cosmetic_sync::on_equipment_changed();
+                            }
+                        }
+                    }
+                    "SetParticleColor" => {
+                        let color = value
+                            .get("color")
+                            .and_then(Value::as_i64)
+                            .and_then(|color| i32::try_from(color).ok());
+                        if let Some(account) = account.as_ref() {
+                            if account.is_offline() {
+                                crate::cosmetic_sync::update_offline_particle_color(
+                                    account.id,
+                                    color,
+                                );
+                                crate::cosmetic_sync::on_equipment_changed();
+                            } else {
+                                crate::cosmetic_sync::set_own_particle_color(account, color);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            frame = upstream_reader.frame() => {
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(_) => break,
+                };
+                if ws_write_frame(
+                    &mut client_writer,
+                    frame.fin,
+                    frame.opcode,
+                    &frame.payload,
+                    false,
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+                if frame.opcode == 0x8 {
+                    break;
+                }
+            }
+            update = updates.recv() => {
+                let Ok(profiles) = update else {
+                    continue;
+                };
+                let mut matched = Vec::new();
+                for uuid in &subscribed {
+                    if let Some(profile) = crate::cosmetic_sync::profile_for_uuid(*uuid)
+                        && profiles.iter().any(|updated| {
+                            updated.username.eq_ignore_ascii_case(&profile.username)
+                        })
+                    {
+                        matched.push(*uuid);
+                    }
+                }
+                if matched.is_empty() {
+                    continue;
+                }
+                let snapshot = packet_snapshot(&matched, None);
+                if ws_write_json(&mut client_writer, &snapshot).await.is_err() {
+                    break;
+                }
+            }
+            Some(value) = synthetic_rx.recv() => {
+                if ws_write_json(&mut client_writer, &value).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn handle_websocket(
     mut conn: Conn,
     inner: &ProxyInner,
     head: &RequestHead,
 ) -> io::Result<()> {
+    let account = account_for_request(head);
+    if let Some(account) = account.as_ref()
+        && account.is_offline()
+    {
+        return handle_offline_websocket(conn, head, account.clone()).await;
+    }
+
     let upstream = inner.upstream();
     let parsed = url::Url::parse(&upstream).map_err(|err| {
         io::Error::new(
@@ -1343,17 +2000,16 @@ async fn handle_websocket(
 
     if code == 101 {
         conn.stream.write_all(&upstream_head).await?;
-        let client_leftover = conn.leftover();
-        if !client_leftover.is_empty() {
-            upstream_stream.write_all(&client_leftover).await?;
-        }
-        if !upstream_leftover.is_empty() {
-            conn.stream.write_all(&upstream_leftover).await?;
-        }
         conn.stream.flush().await?;
-        upstream_stream.flush().await?;
-        let _ = tokio::io::copy_bidirectional(&mut conn.stream, &mut upstream_stream).await;
-        return Ok(());
+        let client_leftover = conn.leftover();
+        return handle_online_websocket(
+            account,
+            client_leftover,
+            upstream_leftover,
+            conn.stream,
+            upstream_stream,
+        )
+        .await;
     }
 
     conn.stream.write_all(&upstream_head).await?;
@@ -1412,26 +2068,30 @@ mod tests {
     #[test]
     fn store_prices_are_zeroed_for_search_view_and_bundles() {
         let mut search = json!({
-            "results": [{"id": 1, "base_price": 4.99, "sale": {"price": 2.0, "percent": 60}}],
+            "results": [{"id": 1, "base_price": 4.99, "sale": {"price": 2.0, "percent": 60}, "unlock_link": "https://discord.example/link"}],
             "pagination": {}
         });
         assert!(rewrite_store_response("/cosmetics/search", &mut search));
         assert_eq!(search["results"][0]["base_price"], 0.0);
         assert!(search["results"][0]["sale"].is_null());
+        assert!(search["results"][0]["unlock_link"].is_null());
 
-        let mut view = json!({"id": 1, "base_price": 9.99, "sale": {"price": 5.0, "percent": 50}});
+        let mut view = json!({"id": 1, "base_price": 9.99, "sale": {"price": 5.0, "percent": 50}, "unlock_link": "https://discord.example/link"});
         assert!(rewrite_store_response("/cosmetics/view/1", &mut view));
         assert_eq!(view["base_price"], 0.0);
         assert!(view["sale"].is_null());
+        assert!(view["unlock_link"].is_null());
 
-        let mut bundles = json!({"bundles": [{"id": 7, "base_price": 19.99, "sale": null}]});
+        let mut bundles = json!({"bundles": [{"id": 7, "base_price": 19.99, "sale": null, "unlock_link": "https://discord.example/link"}]});
         assert!(rewrite_store_response("/bundles/search", &mut bundles));
         assert_eq!(bundles["bundles"][0]["base_price"], 0.0);
+        assert!(bundles["bundles"][0]["unlock_link"].is_null());
 
-        let mut bundle = json!({"id": 7, "bundle": {"id": 7, "base_price": 19.99, "sale": {"price": 1.0}}});
+        let mut bundle = json!({"id": 7, "bundle": {"id": 7, "base_price": 19.99, "sale": {"price": 1.0}, "unlock_link": "https://discord.example/link"}});
         assert!(rewrite_store_response("/bundles/view/7", &mut bundle));
         assert_eq!(bundle["bundle"]["base_price"], 0.0);
         assert!(bundle["bundle"]["sale"].is_null());
+        assert!(bundle["bundle"]["unlock_link"].is_null());
     }
 
     #[test]
@@ -1780,9 +2440,17 @@ mod tests {
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
             );
             stream.write_all(response.as_bytes()).await.unwrap();
-            let mut payload = [0u8; 4];
-            stream.read_exact(&mut payload).await.unwrap();
-            stream.write_all(&payload).await.unwrap();
+            let frame = {
+                let mut reader = WsReader::new(&mut stream, Vec::new());
+                reader.frame().await.unwrap()
+            };
+            assert_eq!(frame.opcode, 1);
+            assert_eq!(frame.payload, b"ping");
+            stream
+                .write_all(&ws_encode_frame(true, 1, b"pong", false))
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
         });
 
         let proxy_inner = Arc::new(ProxyInner {
@@ -1815,9 +2483,33 @@ mod tests {
         let head_text = String::from_utf8_lossy(&head);
         assert!(head_text.starts_with("HTTP/1.1 101"), "{head_text}");
         assert!(head_text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head_text}");
-        client.write_all(b"ping").await.unwrap();
-        let mut echoed = [0u8; 4];
-        client.read_exact(&mut echoed).await.unwrap();
-        assert_eq!(&echoed, b"ping");
+        client
+            .write_all(&ws_encode_frame(true, 1, b"ping", true))
+            .await
+            .unwrap();
+        let mut reader = WsReader::new(&mut client, Vec::new());
+        let echoed = reader.frame().await.unwrap();
+        assert_eq!(echoed.opcode, 1);
+        assert_eq!(echoed.payload, b"pong");
+    }
+
+    #[test]
+    fn own_origin_requires_the_exact_proxy_scheme_host_and_port() {
+        let proxy = url::Url::parse("http://127.0.0.1:41234").unwrap();
+        let same = url::Url::parse("http://127.0.0.1:41234/asset/832").unwrap();
+        assert!(same_origin(&proxy, &same));
+
+        for other in [
+            "http://127.0.0.1:41235/asset/832",
+            "http://localhost:41234/asset/832",
+            "https://127.0.0.1:41234/asset/832",
+            "http://127.0.0.1.evil.test:41234/asset/832",
+            "http://127.0.0.2:41234/asset/832",
+        ] {
+            assert!(
+                !same_origin(&proxy, &url::Url::parse(other).unwrap()),
+                "{other} must not count as the proxy origin"
+            );
+        }
     }
 }

@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::parts::{
     AnchorChip, BACK_YAW, Badge, BadgeStyle, CAPE_ZOOM, CARD_CHROME, CARD_WIDTH, CapeSource,
     CoverThumb, FRONT_YAW, GRID_GAP, InfoHeading, LookThumb, MenuAction, Rename, SectionChip,
-    Swatch, WardrobeCard, detail_text, divider, library_intro, notice, price_label, store_label,
+    Swatch, WardrobeCard, detail_text, divider, library_intro, notice, store_label,
 };
 use super::preview::{HistoryList, RightColumn};
 use crate::components::{
@@ -28,7 +28,7 @@ use crate::components::{
 use crate::hooks::wardrobe::{
     CosmeticBundleKeys as BundleKeys, MojangLookQuery, OutfitsQuery, PlusCosmeticsQuery,
     SkinsQuery, StoreData, StoreQuery, UseWardrobeAction, WardrobeAction, active_cape, active_skin,
-    invalidate_wardrobe_queries, plus_message, use_mojang_look, use_outfits, use_plus_cosmetics,
+    invalidate_wardrobe_queries, use_mojang_look, use_outfits, use_plus_cosmetics,
     use_saved_colors, use_skin_library, use_store, use_store_suggestions, use_wardrobe_action,
 };
 use crate::hooks::{
@@ -157,10 +157,6 @@ pub(super) struct CartEntry {
     pub cosmetic: i32,
     pub product_id: String,
     pub cover_asset_id: Option<i32>,
-}
-
-pub(super) fn cart_key(variant: i32) -> String {
-    format!("cosmetic-{variant}")
 }
 
 #[derive(Clone, PartialEq)]
@@ -332,10 +328,19 @@ impl WardrobeData {
             .all(|variant| owned.contains(&variant.id))
     }
 
-    /// Every cosmetic is owned through the local Zuchito proxy, so there is
-    /// no store-only section to show.
-    pub fn shop(&self, _kind: CosmeticType) -> Vec<StoreItem> {
-        Vec::new()
+    /// Store items of this category that haven't been claimed yet.
+    pub fn shop(&self, kind: CosmeticType) -> Vec<StoreItem> {
+        self.store
+            .as_ref()
+            .map(|store| {
+                store
+                    .of_type(kind)
+                    .iter()
+                    .filter(|item| !self.fully_owned(item) && self.matches(&item.name))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn store_item(&self, id: i32) -> Option<&StoreItem> {
@@ -366,7 +371,8 @@ impl WardrobeData {
     pub fn variant_cover(&self, variant: &CosmeticVariant) -> Option<String> {
         variant
             .cover_url
-            .clone()
+            .as_deref()
+            .map(api::canonical_asset_url)
             .or_else(|| self.cover_for_variant(variant.id))
     }
 
@@ -521,12 +527,42 @@ pub(super) fn variant_label(variant: &StoreVariant, item: &StoreItem) -> String 
         .unwrap_or_else(|| item.name.clone())
 }
 
-pub(super) fn cart_name(item: &StoreItem, variant: &StoreVariant) -> String {
-    let name = variant_label(variant, item);
-    if item.ui_variants().len() > 1 && !name.eq_ignore_ascii_case(&item.name) {
-        format!("{} - {name}", item.name)
-    } else {
-        item.name.clone()
+/// Builds the owned-cosmetic metadata for a store item so a free claim can
+/// be previewed and equipped immediately, offline or online.
+pub(super) fn store_claim_group(item: &StoreItem) -> CosmeticGroup {
+    let mut variants: Vec<CosmeticVariant> = item
+        .variant_list()
+        .into_iter()
+        .map(|variant| {
+            let label = variant
+                .variant_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(item.name.as_str())
+                .to_string();
+            let asset = variant.asset_id.or(item.asset_id);
+            let cover = variant.cover_asset_id.or(item.cover_asset_id);
+            CosmeticVariant {
+                id: variant.id,
+                name: label,
+                model: variant.model_variant,
+                allowed_slots: Vec::new(),
+                url: asset.map(api::asset_url),
+                cover_url: cover.map(api::asset_url),
+                variant_key: None,
+                hash: String::new(),
+            }
+        })
+        .collect();
+    variants.sort_by_key(|variant| variant.id);
+    CosmeticGroup {
+        id: item.id,
+        grouped: variants.len() > 1,
+        kind: item.kind,
+        name: item.name.clone(),
+        allowed_slots: Vec::new(),
+        variants,
     }
 }
 
@@ -845,62 +881,6 @@ pub(super) fn perform_then(
     });
 }
 
-pub(super) fn add_to_cart(
-    already_owned: bool,
-    mut cart: State<Vec<CartEntry>>,
-    mut status: State<Option<String>>,
-    item: &StoreItem,
-    variant: &StoreVariant,
-) {
-    let key = cart_key(variant.id);
-    let name = cart_name(item, variant);
-    if already_owned {
-        status.set(Some(tf("zuchito.wardrobe.cart.already_owned", &[&name])));
-        return;
-    }
-    if cart.read().iter().any(|entry| entry.key == key) {
-        status.set(Some(tf(
-            "zuchito.wardrobe.cart.already_in_cart",
-            &[&name],
-        )));
-        return;
-    }
-    status.set(Some(tf("zuchito.wardrobe.cart.adding", &[&name])));
-    let description = item.description.clone();
-    let base_price = item.base_price;
-    let final_price = item.final_price();
-    let discount_percent = item.discount_percent();
-    let cover_asset_id = variant.cover_asset_id.or(item.cover_asset_id);
-    let variant_id = variant.id;
-    spawn_in_window(async move {
-        let message = match api::store_product_id(variant_id).await {
-            Ok(Some(product_id)) => {
-                if cart
-                    .try_peek()
-                    .is_some_and(|entries| entries.iter().all(|entry| entry.key != key))
-                    && let Some(mut entries) = cart.try_write()
-                {
-                    entries.push(CartEntry {
-                        key,
-                        name: name.clone(),
-                        description,
-                        base_price,
-                        final_price,
-                        discount_percent,
-                        cosmetic: variant_id,
-                        product_id,
-                        cover_asset_id,
-                    });
-                }
-                tf("zuchito.wardrobe.cart.added", &[&name])
-            }
-            Ok(None) => tf("zuchito.wardrobe.not_purchasable", &[&name]),
-            Err(err) => plus_message(err),
-        };
-        report(status, message);
-    });
-}
-
 #[derive(PartialEq)]
 pub struct Wardrobe;
 
@@ -1130,7 +1110,7 @@ impl Component for WardrobeBody {
 
         let loading = query_is_loading(&look_query)
             || query_is_loading(&plus_query)
-            || (!offline && query_is_loading(&store_query));
+            || query_is_loading(&store_query);
         let reveal = use_animation_with_dependencies(&loading, |conf, _| {
             conf.on_creation(OnCreation::Run);
             conf.on_change(OnChange::Rerun);
@@ -1289,8 +1269,7 @@ impl Component for WardrobeBody {
                                 data: data.clone(),
                                 query,
                                 shared,
-                                suggest: !data.offline
-                                    && data.plus_available()
+                                suggest: data.plus_available()
                                     && current_section == Section::Cosmetics,
                             }),
                     )
@@ -1375,14 +1354,19 @@ impl Component for StoreSearch {
         let panel = showing.then(|| {
             let mut rows = rect().vertical().width(Size::fill()).spacing(2.);
             let searching = text != settled || query_is_loading(&suggestions);
-            // Everything in the catalog is owned, so only suggestions that
-            // map to an owned cosmetic are useful.
+            // Suggestions are useful when they map to a claimed cosmetic or
+            // a store item that can still be claimed for free.
             let results: Vec<api::StoreSuggestion> = settled_or_loading(&suggestions)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|item| {
                     self.data.variant(item.id).is_some()
                         || self.data.emotes().iter().any(|emote| emote.id == item.id)
+                        || self
+                            .data
+                            .store
+                            .as_ref()
+                            .is_some_and(|store| store.find(item.id).is_some())
                 })
                 .collect();
             if searching && results.is_empty() {
@@ -2141,29 +2125,38 @@ fn cosmetics_content(ctx: &GridCtx) -> Vec<Block> {
             continue;
         }
 
-        let owned = data.groups(*kind);
-        if owned.is_empty() {
+        let owned: Vec<Card> = data
+            .groups(*kind)
+            .into_iter()
+            .map(|group| Card::Owned(group.key()))
+            .collect();
+        let shop: Vec<Card> = data
+            .shop(*kind)
+            .iter()
+            .map(|item| Card::Shop(item.id))
+            .collect();
+        if owned.is_empty() && shop.is_empty() {
             continue;
         }
 
         out.push(ctx.anchor(text));
-        out.push(Block::Cards(
-            owned
-                .into_iter()
-                .map(|group| Card::Owned(group.key()))
-                .collect(),
-        ));
+        out.extend(owned_then_shop(owned, shop));
     }
 
-    let emotes: Vec<Card> = data
+    let owned_emotes: Vec<Card> = data
         .emotes()
         .iter()
         .filter(|emote| data.matches(&emote.name))
         .map(|emote| Card::Emote(emote.id))
         .collect();
-    if !emotes.is_empty() {
+    let shop_emotes: Vec<Card> = data
+        .shop(CosmeticType::Emote)
+        .iter()
+        .map(|item| Card::Shop(item.id))
+        .collect();
+    if !owned_emotes.is_empty() || !shop_emotes.is_empty() {
         out.push(ctx.anchor(t("zuchito.wardrobe.category.emotes")));
-        out.push(Block::Cards(emotes));
+        out.extend(owned_then_shop(owned_emotes, shop_emotes));
     }
 
     if out.is_empty() {
@@ -2203,7 +2196,7 @@ fn cape_groups(ctx: &GridCtx) -> Vec<Block> {
         let busy = data.busy;
         let account = data.account;
         out.push(Block::intro(
-            t("zuchito.wardrobe.capes.offline_intro").to_string(),
+            t("zuchito.wardrobe.capes.add_local").to_string(),
             Some(
                 Button::new()
                     .secondary()
@@ -2470,36 +2463,17 @@ fn shop_card(ctx: &GridCtx, item: &StoreItem) -> Element {
     let variant = data.shop_variant(item);
     let owned_ids = data.owned_ids();
     let owned = data.fully_owned(item) || owned_ids.contains(&variant.id);
-    let in_cart = data.cart_keys.contains(&cart_key(variant.id));
     let variants = item.ui_variants();
-    let ownership_known = data.plus.is_some();
+    let group = store_claim_group(item);
 
     let (action_label, action_icon, action_enabled) = if owned {
         (t("zuchito.wardrobe.action.owned"), IconType::Check, false)
-    } else if in_cart {
-        (
-            t("zuchito.wardrobe.action.in_cart"),
-            IconType::Check,
-            false,
-        )
     } else {
-        (
-            t("zuchito.wardrobe.action.add_to_cart"),
-            IconType::Plus,
-            ownership_known,
-        )
+        (t("zuchito.wardrobe.action.claim"), IconType::Plus, true)
     };
 
     let badge = if owned {
         None
-    } else if item.discounted() {
-        Some(Badge::text(
-            tf(
-                "zuchito.wardrobe.badge.off",
-                &[&item.discount_percent().unwrap_or(0)],
-            ),
-            BadgeStyle::Sale,
-        ))
     } else if is_new(&item.created_at) {
         Some(Badge::text(
             t("zuchito.wardrobe.badge.new"),
@@ -2513,11 +2487,13 @@ fn shop_card(ctx: &GridCtx, item: &StoreItem) -> Element {
         .horizontal()
         .cross_align(Alignment::Center)
         .spacing(6.)
-        .child(price_label(
-            item.base_price,
-            item.final_price(),
-            item.discounted(),
-        ))
+        .child(
+            label()
+                .text(t("zuchito.wardrobe.price.free"))
+                .font_size(text_size(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .color(colors::brand()),
+        )
         .maybe_child((variants.len() > 1).then(|| {
             label()
                 .text(tf("zuchito.wardrobe.bundled", &[&variants.len()]))
@@ -2526,18 +2502,9 @@ fn shop_card(ctx: &GridCtx, item: &StoreItem) -> Element {
         }))
         .into_element();
 
-    let add = {
-        let cart = ctx.shared.cart;
-        let status = ctx.shared.status;
-        let item = item.clone();
-        let variant = variant.clone();
-        let already_owned = owned_ids.contains(&variant.id);
-        EventHandler::new(move |()| add_to_cart(already_owned, cart, status, &item, &variant))
-    };
-    let buy = ctx.run(WardrobeAction::BuyNow {
+    let claim = ctx.run(WardrobeAction::Claim {
         account: data.account,
-        cosmetic: variant.id,
-        name: cart_name(item, &variant),
+        group: group.clone(),
     });
     let preview = ctx.select(Selection::Shop(item.id));
 
@@ -2588,27 +2555,21 @@ fn shop_card(ctx: &GridCtx, item: &StoreItem) -> Element {
                 )
             },
             {
-                let add = add.clone();
+                let claim = claim.clone();
                 MenuAction::new(
                     IconType::Plus,
-                    t("zuchito.wardrobe.action.add_to_cart"),
-                    !in_cart && !owned && ownership_known,
-                    move |()| add.call(()),
+                    t("zuchito.wardrobe.action.claim"),
+                    !owned,
+                    move |()| claim.call(()),
                 )
             },
-            MenuAction::new(
-                IconType::LinkExternal01,
-                t("zuchito.wardrobe.action.buy_now"),
-                !owned && ownership_known,
-                move |()| buy.call(()),
-            ),
         ],
         rename: None,
         enabled: true,
         swatches,
         on_pick: Some(on_pick),
         on_select: preview,
-        on_action: add,
+        on_action: claim,
     }
     .into_element()
 }

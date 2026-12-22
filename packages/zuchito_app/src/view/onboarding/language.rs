@@ -1,8 +1,8 @@
 use freya::prelude::*;
 
-use crate::components::{IconType, ScrollArea};
+use crate::components::{Icon, IconType, ScrollArea};
 use crate::hooks::{
-    Actions, has_migration_data, use_dispatch, use_migration, use_onboarding_selection,
+    has_migration_data, use_dispatch, use_migration, use_onboarding_selection,
     use_settings_snapshot,
 };
 use crate::i18n::{t, tf};
@@ -14,7 +14,7 @@ use crate::view::onboarding::{
     onboarding_illustration, onboarding_nav, onboarding_page, step_heading,
 };
 
-const LIST_MAX_H: f32 = 360.;
+const LIST_MAX_H: f32 = 380.;
 
 #[derive(PartialEq)]
 pub struct OnboardingLanguage;
@@ -22,7 +22,6 @@ pub struct OnboardingLanguage;
 impl Component for OnboardingLanguage {
     fn render(&self) -> impl IntoElement {
         let current = translations::normalize(use_settings_snapshot().settings.language);
-        let dispatch = use_dispatch();
         let language = use_onboarding_selection().language;
         let migration_query = use_migration();
         let back = if has_migration_data(&migration_query) {
@@ -35,14 +34,23 @@ impl Component for OnboardingLanguage {
             .into_iter()
             .map(|code| {
                 let active = code == current;
-                language_row(code, active, dispatch.clone(), language)
+                let (name, _) = translations::names(code.as_deref());
+                let coverage = translations::coverage(code.as_deref());
+                LanguageRow {
+                    code,
+                    name,
+                    coverage,
+                    active,
+                    chosen: language,
+                }
+                .into_element()
             })
             .collect();
 
         let content = rect()
             .vertical()
             .width(Size::fill())
-            .spacing(16.)
+            .spacing(18.)
             .child(step_heading(
                 "Zuchito Client",
                 t("zuchito.onboarding.welcome.subtitle"),
@@ -50,7 +58,7 @@ impl Component for OnboardingLanguage {
             .child(
                 label()
                     .text(t("zuchito.onboarding.language.choose"))
-                    .font_size(text_size(18.))
+                    .font_size(text_size(17.))
                     .font_weight(FontWeight::MEDIUM)
                     .color(colors::fg_primary()),
             )
@@ -59,7 +67,7 @@ impl Component for OnboardingLanguage {
                     .width(Size::fill())
                     .max_height(Size::px(LIST_MAX_H))
                     .show_scrollbar(true)
-                    .spacing(4.)
+                    .spacing(8.)
                     .children(rows),
             )
             .into_element();
@@ -72,68 +80,115 @@ impl Component for OnboardingLanguage {
     }
 }
 
-fn language_row(
+#[derive(PartialEq)]
+struct LanguageRow {
     code: Option<String>,
+    name: String,
+    coverage: Option<u32>,
     active: bool,
-    dispatch: Actions,
-    mut chosen: State<String>,
-) -> Element {
-    let (name, _) = translations::names(code.as_deref());
-    let coverage = translations::coverage(code.as_deref());
+    chosen: State<String>,
+}
 
-    let background = if active {
-        colors::brand()
-    } else {
-        Color::TRANSPARENT
-    };
+impl Component for LanguageRow {
+    fn render(&self) -> impl IntoElement {
+        let dispatch = use_dispatch();
+        let mut hovering = use_state(|| false);
+        let hovered = *hovering.read();
+        let active = self.active;
+        let accent = colors::brand();
 
-    rect()
-        .horizontal()
-        .width(Size::fill())
-        .content(Content::Flex)
-        .cross_align(Alignment::Center)
-        .padding(Gaps::new_symmetric(14., 20.))
-        .corner_radius(rounded(10.))
-        .background(background)
-        .maybe(active, |el| {
-            el.border(border_all_color(1., colors::brand()))
-        })
-        .a11y_role(AccessibilityRole::Button)
-        .cursor(CursorIcon::Pointer)
-        .on_press({
-            let name = name.clone();
-            move |_| {
-                let code = code.clone();
-                dispatch.edit_settings(|settings| settings.language = code);
+        let (background, border) = if active {
+            (accent.with_a(if hovered { 38 } else { 28 }), accent)
+        } else if hovered {
+            (
+                colors::component_bg_hover(),
+                colors::component_border_hover(),
+            )
+        } else {
+            (colors::card(), colors::component_border())
+        };
+
+        let initial = self
+            .name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+
+        let code = self.code.clone();
+        let name = self.name.clone();
+        let mut chosen = self.chosen;
+
+        rect()
+            .horizontal()
+            .width(Size::fill())
+            .content(Content::Flex)
+            .cross_align(Alignment::Center)
+            .spacing(12.)
+            .padding(Gaps::new_symmetric(12., 14.))
+            .corner_radius(rounded(12.))
+            .background(background)
+            .border(border_all_color(if active { 1.5 } else { 1. }, border))
+            .a11y_role(AccessibilityRole::Button)
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_enter(move |_| hovering.set(true))
+            .on_pointer_leave(move |_| hovering.set(false))
+            .on_press(move |_| {
+                dispatch.edit_settings(|settings| settings.language = code.clone());
                 chosen.set(name.clone());
-            }
-        })
-        .child(
-            rect().width(Size::flex(1.0)).child(
-                label()
-                    .text(name)
-                    .font_size(text_size(16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(if active {
-                        colors::on_brand()
+            })
+            .child(
+                rect()
+                    .width(Size::px(34.))
+                    .height(Size::px(34.))
+                    .center()
+                    .corner_radius(rounded(10.))
+                    .background(if active {
+                        accent.with_a(44)
                     } else {
-                        colors::fg_primary()
-                    }),
-            ),
-        )
-        .maybe_child(coverage.map(|percentage| {
-            label()
-                .text(tf(
-                    "zuchito.onboarding.language.localized",
-                    &[&percentage],
-                ))
-                .font_size(text_size(13.))
-                .color(if active {
-                    colors::on_brand()
-                } else {
-                    colors::fg_secondary()
-                })
-                .into_element()
-        }))
-        .into_element()
+                        colors::component_bg()
+                    })
+                    .child(
+                        label()
+                            .text(initial)
+                            .font_size(text_size(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .color(if active {
+                                accent
+                            } else {
+                                colors::fg_secondary()
+                            }),
+                    ),
+            )
+            .child(
+                rect().width(Size::flex(1.0)).child(
+                    label()
+                        .text(self.name.clone())
+                        .font_size(text_size(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(colors::fg_primary()),
+                ),
+            )
+            .maybe_child(self.coverage.map(|percentage| {
+                label()
+                    .text(tf(
+                        "zuchito.onboarding.language.localized",
+                        &[&percentage],
+                    ))
+                    .font_size(text_size(12.))
+                    .color(colors::fg_secondary())
+                    .into_element()
+            }))
+            .maybe_child(active.then(|| {
+                rect()
+                    .width(Size::px(22.))
+                    .height(Size::px(22.))
+                    .center()
+                    .corner_radius(rounded(999.))
+                    .background(accent.with_a(40))
+                    .child(Icon::new(IconType::Check).size(13.).color(accent))
+                    .into_element()
+            }))
+            .into_element()
+    }
 }

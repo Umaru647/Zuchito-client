@@ -2,9 +2,7 @@ use freya::prelude::*;
 use freya::query::{MutationCapability, MutationStateData, UseMutation};
 use zuchito_auth::MinecraftAccount;
 
-use crate::components::{
-    Avatar, Button, Icon, IconType, OverlayPopup, TextInput, use_microsoft_login,
-};
+use crate::components::{Avatar, Icon, IconType, OverlayPopup, TextInput, use_microsoft_login};
 use crate::hooks::{
     AddOfflineAccountKeys, try_default_account, use_add_offline_account, use_current_account,
 };
@@ -13,7 +11,8 @@ use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
 use crate::ui::border_all_color;
 use crate::view::onboarding::{
-    onboarding_illustration, onboarding_nav, onboarding_page, step_heading,
+    onboarding_illustration, onboarding_nav, onboarding_page, onboarding_primary_button,
+    onboarding_secondary_button, step_heading,
 };
 
 #[derive(PartialEq)]
@@ -117,35 +116,45 @@ fn account_preview(account: &MinecraftAccount) -> impl IntoElement {
     rect()
         .horizontal()
         .width(Size::fill())
-        .spacing(24.)
+        .content(Content::Flex)
+        .cross_align(Alignment::Center)
+        .spacing(16.)
+        .padding(Gaps::new_all(18.))
+        .corner_radius(rounded(16.))
+        .background(colors::card())
+        .border(border_all_color(1., colors::component_border()))
+        .child(
+            Avatar::new(account.id.to_string())
+                .width(Size::px(56.))
+                .height(Size::px(56.)),
+        )
         .child(
             rect()
-                .horizontal()
-                .spacing(12.)
-                .cross_align(Alignment::Center)
+                .vertical()
+                .width(Size::flex(1.0))
+                .spacing(4.)
                 .child(
-                    Avatar::new(account.id.to_string())
-                        .width(Size::px(48.))
-                        .height(Size::px(48.)),
+                    label()
+                        .text(account.username.clone())
+                        .font_size(text_size(17.))
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(colors::fg_primary()),
                 )
                 .child(
-                    rect()
-                        .vertical()
-                        .spacing(4.)
-                        .child(
-                            label()
-                                .text(account.username.clone())
-                                .font_size(text_size(16.))
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(colors::fg_primary()),
-                        )
-                        .child(
-                            label()
-                                .text(account.id.to_string())
-                                .font_size(text_size(12.))
-                                .color(colors::fg_secondary()),
-                        ),
+                    label()
+                        .text(account.id.to_string())
+                        .font_size(text_size(12.))
+                        .color(colors::fg_secondary()),
                 ),
+        )
+        .child(
+            rect()
+                .width(Size::px(30.))
+                .height(Size::px(30.))
+                .center()
+                .corner_radius(rounded(999.))
+                .background(colors::success().with_a(34))
+                .child(Icon::new(IconType::CheckCircle).size(18.).color(colors::success())),
         )
         .into_element()
 }
@@ -158,35 +167,35 @@ fn sign_in_card(
 ) -> impl IntoElement {
     rect()
         .vertical()
-        .spacing(12.)
-        .cross_align(Alignment::Start)
+        .width(Size::fill())
+        .spacing(14.)
+        .padding(Gaps::new_all(20.))
+        .corner_radius(rounded(16.))
+        .background(colors::card())
+        .border(border_all_color(1., colors::component_border()))
         .child(
             rect()
                 .horizontal()
                 .spacing(10.)
                 .cross_align(Alignment::Center)
-                .child(
-                    Button::new()
-                        .primary()
-                        .large()
-                        .enabled(!pending)
-                        .on_press(on_add)
-                        .child(Icon::new(IconType::Globe01).size(16.))
-                        .text(if pending {
-                            t("zuchito.onboarding.account.signing_in")
-                        } else {
-                            t("zuchito.onboarding.account.add")
-                        }),
-                )
-                .child(
-                    Button::new()
-                        .secondary()
-                        .large()
-                        .enabled(!pending)
-                        .on_press(on_offline)
-                        .child(Icon::new(IconType::Users01).size(16.))
-                        .text(t("zuchito.settings.accounts.add_offline")),
-                ),
+                .child(onboarding_primary_button(
+                    if pending {
+                        t("zuchito.onboarding.account.signing_in")
+                    } else {
+                        t("zuchito.onboarding.account.add")
+                    },
+                    176.,
+                    !pending,
+                    Some(IconType::Globe01),
+                    on_add,
+                ))
+                .child(onboarding_secondary_button(
+                    t("zuchito.settings.accounts.add_offline"),
+                    196.,
+                    !pending,
+                    Some(IconType::Users01),
+                    on_offline,
+                )),
         )
         .maybe_child(error.map(|message| {
             rect()
@@ -243,9 +252,9 @@ fn offline_dialog(
                         .width(Size::px(380.))
                         .max_width(Size::window_percent(90.))
                         .spacing(16.)
-                        .padding(Gaps::new_all(20.))
-                        .corner_radius(rounded(16.))
-                        .background(colors::page_elevated())
+                        .padding(Gaps::new_all(22.))
+                        .corner_radius(rounded(18.))
+                        .background(colors::card())
                         .border(border_all_color(1., colors::component_border()))
                         .child(
                             label()
@@ -288,19 +297,20 @@ fn offline_dialog(
                                 .width(Size::fill())
                                 .main_align(Alignment::End)
                                 .spacing(8.)
-                                .child(
-                                    Button::new()
-                                        .ghost()
-                                        .on_press(move |_| show_offline.set(false))
-                                        .text(t("zuchito.common.cancel")),
-                                )
-                                .child(
-                                    Button::new()
-                                        .primary()
-                                        .on_press(on_confirm)
-                                        .child(Icon::new(IconType::Plus).size(16.))
-                                        .text(t("zuchito.settings.accounts.offline.confirm")),
-                                ),
+                                .child(onboarding_secondary_button(
+                                    t("zuchito.common.cancel"),
+                                    96.,
+                                    true,
+                                    None,
+                                    move |_| show_offline.set(false),
+                                ))
+                                .child(onboarding_primary_button(
+                                    t("zuchito.settings.accounts.offline.confirm"),
+                                    140.,
+                                    true,
+                                    Some(IconType::Plus),
+                                    on_confirm,
+                                )),
                         ),
                 ),
         )

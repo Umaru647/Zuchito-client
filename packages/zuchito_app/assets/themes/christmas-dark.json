@@ -3,13 +3,13 @@
   "radius_scale": 1.25,
   "colors": {
     "light": false,
-    "page": "#0B1F17",
-    "page_elevated": "#12291F",
-    "card": "#173327",
-    "component": "#1D3C2E",
-    "border": "#F5E6C840",
-    "text": "#F8F3E6",
-    "text_secondary": "#A8C2B2",
-    "accent": "#C62828"
+    "page": "#0C1110",
+    "page_elevated": "#111917",
+    "card": "#151F1C",
+    "component": "#1C2824",
+    "border": "#FFFFFF14",
+    "text": "#E6ECEA",
+    "text_secondary": "#93A39D",
+    "accent": "#E03E4B"
   }
 }

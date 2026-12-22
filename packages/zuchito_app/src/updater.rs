@@ -39,7 +39,7 @@ pub fn spawn_release_check(requester: RequestClient, events: EventBus) {
     });
 }
 
-async fn fetch_latest_release(requester: &RequestClient) -> anyhow::Result<LatestRelease> {
+pub async fn fetch_latest_release(requester: &RequestClient) -> anyhow::Result<LatestRelease> {
     let url = reqwest::Url::parse(RELEASES_API_URL).context("invalid releases api url")?;
     let release = tokio::time::timeout(
         RELEASE_CHECK_TIMEOUT,
@@ -156,7 +156,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     compare_versions(&latest, &current) == Ordering::Greater
 }
 
-fn release_notes(release: &LatestRelease, current: &str) -> String {
+pub fn release_notes(release: &LatestRelease, current: &str) -> String {
     let notes = release
         .body
         .as_deref()
@@ -170,7 +170,7 @@ fn release_notes(release: &LatestRelease, current: &str) -> String {
     }
 }
 
-fn release_link(release: &LatestRelease) -> String {
+pub fn release_link(release: &LatestRelease) -> String {
     release
         .html_url
         .as_deref()

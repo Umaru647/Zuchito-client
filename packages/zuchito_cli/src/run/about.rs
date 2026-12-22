@@ -77,7 +77,7 @@ pub(super) async fn accept_terms(
     out.line(format!("{} Accepted the terms", good("✓")));
     if was_declined {
         out.line(dim(
-            "Zuchito Client reconnects to Polyfrost services the next time it starts",
+            "Zuchito Client reconnects to its online services the next time it starts",
         ));
     }
     Ok(())
@@ -106,7 +106,7 @@ pub(super) async fn decline_terms(state: &LauncherState, out: &Output) -> anyhow
     })
     .await?;
     ipc::send(IpcCommand::DeclineTerms);
-    out.line("Declined the terms, Polyfrost's online services are off");
+    out.line("Declined the terms, Zuchito Client's online services are off");
     Ok(())
 }
 

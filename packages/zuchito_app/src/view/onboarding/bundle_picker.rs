@@ -4,7 +4,7 @@ use freya::prelude::*;
 use zuchito_content::packages::ProviderId;
 use zuchito_core::BundleArchive;
 
-use crate::components::{Button, CARD_GRID_H, GRID_GAP, OptionalModCard, ScrollArea};
+use crate::components::{Button, CARD_GRID_H, GRID_GAP, IconType, OptionalModCard, ScrollArea};
 use crate::hooks::{
     ClusterBundles, onboarding_bundles_items, package_meta_batch, query_error, query_is_loading,
     shared_mod_keys, toggle_keys, use_onboarding_bundles, use_onboarding_selection,
@@ -19,8 +19,8 @@ use crate::view::app::{
     BUNDLE_CARD_H, BUNDLE_COLUMNS, CellCard, bundle_blurb, cell_card, file_keys, package_names,
 };
 use crate::view::onboarding::{
-    UNCREATED_CLUSTER, bundle_taken, is_default_file, onboarding_nav, onboarding_slide,
-    step_heading, version_chip,
+    UNCREATED_CLUSTER, bundle_taken, is_default_file, onboarding_fill_page,
+    onboarding_illustration, onboarding_nav, onboarding_slide, step_heading, version_chip,
 };
 
 type MetaMap = HashMap<String, zuchito_content::packages::CachedPackageMeta>;
@@ -553,41 +553,44 @@ impl Component for OnboardingBundlePicker {
                 .into_element()
         };
 
+        let content = rect()
+            .vertical()
+            .width(Size::fill())
+            .height(Size::flex(1.0))
+            .content(Content::Flex)
+            .spacing(16.)
+            .child(step_heading(
+                t("zuchito.onboarding.bundle_picker.title"),
+                t("zuchito.onboarding.bundle_picker.subtitle"),
+            ))
+            .child(
+                rect()
+                    .vertical()
+                    .width(Size::fill())
+                    .height(Size::flex(1.0))
+                    .content(Content::Flex)
+                    .corner_radius(rounded(16.))
+                    .overflow(Overflow::Clip)
+                    .background(colors::card())
+                    .border(border_all_color(1., colors::component_border()))
+                    .padding(Gaps::new_all(12.))
+                    .child(body),
+            );
+
         rect()
             .vertical()
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
-            .child(onboarding_slide(
-                rect()
-                    .vertical()
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .content(Content::Flex)
-                    .padding(Gaps::new(40., 80., 12., 80.))
-                    .spacing(16.)
-                    .child(step_heading(
-                        t("zuchito.onboarding.bundle_picker.title"),
-                        t("zuchito.onboarding.bundle_picker.subtitle"),
-                    ))
-                    .child(
-                        rect()
-                            .vertical()
-                            .width(Size::fill())
-                            .height(Size::flex(1.0))
-                            .content(Content::Flex)
-                            .corner_radius(rounded(12.))
-                            .background(colors::page_elevated())
-                            .border(border_all_color(1., colors::component_border()))
-                            .padding(Gaps::new_all(12.))
-                            .child(body),
-                    ),
-            ))
-            .child(onboarding_nav(
-                Some(Route::OnboardingAccount {}),
-                Route::OnboardingBundles {},
-                bundles_loaded,
-            ))
+            .child(onboarding_slide(onboarding_fill_page(
+                onboarding_illustration(IconType::LayersThree01),
+                content,
+                onboarding_nav(
+                    Some(Route::OnboardingAccount {}),
+                    Route::OnboardingBundles {},
+                    bundles_loaded,
+                ),
+            )))
     }
 }
 

@@ -21,7 +21,7 @@ use crate::view::{
         settings::{
             SettingsAccounts, SettingsApis, SettingsAppearance, SettingsChangelog,
             SettingsDeveloper, SettingsJava, SettingsLanguage, SettingsLauncher, SettingsMinecraft,
-            SettingsStorage, SettingsSupport, SettingsThemeEditor,
+            SettingsStorage, SettingsSupport, SettingsThemeEditor, SettingsUpdates,
         },
     },
     onboarding::{
@@ -135,6 +135,8 @@ pub enum Route {
                 SettingsDeveloper {},
                 #[route("/app/settings/changelog")]
                 SettingsChangelog {},
+                #[route("/app/settings/updates")]
+                SettingsUpdates {},
                 // #[route("/app/settings/feedback")]
                 // SettingsFeedback {},
             #[end_layout]
@@ -191,6 +193,7 @@ impl Route {
             Route::SettingsSupport { .. } => t("zuchito.routes.settings_support"),
             Route::SettingsDeveloper { .. } => t("zuchito.routes.settings_developer"),
             Route::SettingsChangelog { .. } => t("zuchito.routes.settings_changelog"),
+            Route::SettingsUpdates { .. } => t("zuchito.routes.settings_updates"),
             // Route::SettingsFeedback { .. } => "Feedback".to_string(),
             Route::NotFound { .. } => t("zuchito.routes.not_found"),
         };

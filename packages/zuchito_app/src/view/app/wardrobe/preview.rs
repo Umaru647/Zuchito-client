@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::page::{
     BACK_VIEW_TYPES, Selection, Shared, WardrobeData, collection_label, perform, perform_then,
-    pet_thumbnail, pick_key, toggle_owned, variant_options,
+    pet_thumbnail, pick_key, store_claim_group, toggle_owned, variant_options,
 };
 use super::parts::{BACK_YAW, CapeSource, FRONT_YAW, LookThumb, money};
 use crate::components::{
@@ -267,6 +267,15 @@ impl Component for PreviewPanel {
                     t("zuchito.wardrobe.minecraft_cape").to_string(),
                 )
             }),
+            Some(Selection::Shop(id)) => data.store_item(*id).map(|item| {
+                (
+                    item.name.clone(),
+                    item.description
+                        .clone()
+                        .filter(|text| !text.trim().is_empty())
+                        .unwrap_or_else(|| t("zuchito.wardrobe.price.free").to_string()),
+                )
+            }),
             Some(Selection::Outfit(id)) => data.outfit(*id).map(|outfit| {
                 (
                     outfit.name.clone(),
@@ -444,8 +453,54 @@ impl Component for PreviewPanel {
             }
             .into_element()
         });
-        let footer: Vec<Element> = variants
+        let claim = match &picked {
+            Some(Selection::Shop(id)) => data.store_item(*id).map(|item| {
+                let owned = data.fully_owned(item);
+                let group = store_claim_group(item);
+                let account = data.account;
+                let action = shared.action;
+                let status = shared.status;
+                rect()
+                    .vertical()
+                    .width(Size::fill())
+                    .padding(Gaps::new_all(10.))
+                    .spacing(8.)
+                    .corner_radius(rounded(12.))
+                    .background(colors::component_bg())
+                    .border(border_all_color(1., colors::component_border()))
+                    .child(
+                        Button::new()
+                            .primary()
+                            .width(Size::fill())
+                            .enabled(!data.busy && !owned)
+                            .on_press(move |_| {
+                                perform(
+                                    action,
+                                    status,
+                                    WardrobeAction::Claim {
+                                        account,
+                                        group: group.clone(),
+                                    },
+                                );
+                            })
+                            .child(Icon::new(if owned {
+                                IconType::Check
+                            } else {
+                                IconType::Plus
+                            }).size(14.))
+                            .text(if owned {
+                                t("zuchito.wardrobe.action.owned")
+                            } else {
+                                t("zuchito.wardrobe.action.claim")
+                            }),
+                    )
+                    .into_element()
+            }),
+            _ => None,
+        };
+        let footer: Vec<Element> = claim
             .into_iter()
+            .chain(variants)
             .chain(particles)
             .chain(colors)
             .collect();
@@ -1117,9 +1172,9 @@ impl Component for AddSkinPanel {
                 );
         }
 
+        let _ = self.offline;
         let note = match picked {
             SkinSource::Username => t("zuchito.wardrobe.add_skin.note.username"),
-            _ if self.offline => t("zuchito.wardrobe.add_skin.note.offline"),
             _ => t("zuchito.wardrobe.add_skin.note.upload"),
         };
 

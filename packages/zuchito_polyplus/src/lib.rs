@@ -1,6 +1,7 @@
 pub mod api;
 pub mod brand;
 pub mod colors;
+pub mod cosmetic_sync;
 pub mod instances;
 mod models;
 mod packets;
@@ -42,31 +43,31 @@ pub enum PlusError {
     #[error("no Microsoft account is signed in")]
     NoAccount,
 
-    #[error("Mojang rejected the Poly+ session join (HTTP {status})")]
+    #[error("Mojang rejected the Zuchito Client session join (HTTP {status})")]
     JoinRejected { status: u16 },
 
-    #[error("Poly+ rejected the login for {username} (HTTP {status})")]
+    #[error("Zuchito Client rejected the login for {username} (HTTP {status})")]
     LoginRejected { username: String, status: u16 },
 
-    #[error("Poly+ is off because the Terms of Service and Privacy Policy were declined")]
+    #[error("Zuchito Client services are off because the Terms of Service and Privacy Policy were declined")]
     ConsentRequired,
 
-    #[error("Poly+ needs a Microsoft account")]
+    #[error("Zuchito Client needs a Microsoft account")]
     OfflineAccount,
 
-    #[error("Poly+ request failed (HTTP {status}): {body}")]
+    #[error("Zuchito Client request failed (HTTP {status}): {body}")]
     Api { status: u16, body: String },
 
-    #[error("the Poly+ session isn't connected")]
+    #[error("the Zuchito Client session isn't connected")]
     NotConnected,
 
-    #[error("Poly+ refused the request ({code}): {message}")]
+    #[error("Zuchito Client refused the request ({code}): {message}")]
     Rejected { code: String, message: String },
 
-    #[error("could not build the Poly+ client: {0}")]
+    #[error("could not build the Zuchito Client: {0}")]
     Client(String),
 
-    #[error("could not read the Poly+ asset: {0}")]
+    #[error("could not read the Zuchito Client asset: {0}")]
     Asset(String),
 
     #[error(transparent)]
@@ -183,6 +184,7 @@ pub fn start(auth: Arc<zuchito_auth::AuthService>, events: EventBus) -> Arc<Plus
     let client = CLIENT.get_or_init(|| Arc::new(PlusClient::new(auth, events)));
 
     if !STARTED.swap(true, Ordering::SeqCst) {
+        cosmetic_sync::init();
         if plus_blocked() {
             tracing::info!("[plus] session stays off: terms and privacy policy declined");
         } else {
@@ -203,6 +205,7 @@ pub fn watch_players(mut players: Vec<Uuid>) {
 
     players.sort_unstable();
     players.dedup();
+    cosmetic_sync::set_watched_players(players.clone());
     client.watched.send_if_modified(|watched| {
         if *watched == players {
             return false;

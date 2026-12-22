@@ -340,6 +340,16 @@ fn sync_pass(mut pass_all: State<bool>, pos: f32, vh: f32) {
 }
 
 fn home_page(show: bool) -> Element {
+    if crate::components::holiday::is_active() {
+        return rect()
+            .width(Size::fill())
+            .height(Size::percent(50.))
+            .content(Content::Flex)
+            .overflow(Overflow::Clip)
+            .maybe(show, |page| page.child(super::holiday::HolidayHome))
+            .into_element();
+    }
+
     rect()
         .vertical()
         .width(Size::fill())

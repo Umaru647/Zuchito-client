@@ -537,7 +537,7 @@ async fn add_polyplus(actions: &Actions, invite_id: i32) -> bool {
         )
         .await?
         .found()
-        .ok_or_else(|| anyhow::anyhow!("no Poly+ version fits this cluster"))?;
+        .ok_or_else(|| anyhow::anyhow!("no Zuchito Client version fits this cluster"))?;
 
         let install = zuchito_core::install::install_package(
             &state,
@@ -574,7 +574,7 @@ async fn add_polyplus(actions: &Actions, invite_id: i32) -> bool {
             installed
         }
         Err(err) => {
-            tracing::error!("could not add Poly+ for a world invite: {err:#}");
+            tracing::error!("could not add Zuchito Client for a world invite: {err:#}");
             actions
                 .notify(t("zuchito.components.invite_join.polyplus_failed"))
                 .body(t("zuchito.components.invite_join.polyplus_failed_body"))

@@ -75,11 +75,104 @@ fn resolve(manifest: Manifest, bodies: &HashMap<String, String>) -> DisableWarni
         .filter_map(|(project_id, entry)| {
             bodies
                 .get(&entry.message)
-                .map(|body| (project_id, body.clone()))
+                .map(|body| (project_id, rebrand_warning_body(body)))
         })
         .collect();
 
     DisableWarnings { mods }
+}
+
+/// Remote warning copy still uses the upstream brand names. Rebrand the visible
+/// text while leaving raw URLs and markdown link targets untouched.
+fn rebrand_warning_body(body: &str) -> String {
+    let mut out = String::with_capacity(body.len() + 32);
+    let mut rest = body;
+    loop {
+        let next = [
+            rest.find("http://"),
+            rest.find("https://"),
+            rest.find("]("),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let Some(idx) = next else {
+            out.push_str(&rebrand_text(rest));
+            break;
+        };
+        if idx > 0 {
+            out.push_str(&rebrand_text(&rest[..idx]));
+        }
+        rest = &rest[idx..];
+        let end = if rest.starts_with("http://") || rest.starts_with("https://") {
+            rest.find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"'))
+                .unwrap_or(rest.len())
+        } else {
+            rest.find(')').map_or(rest.len(), |end| end + 1)
+        };
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
+}
+
+fn rebrand_text(text: &str) -> String {
+    const REPLACEMENTS: [(&str, &str); 12] = [
+        ("OneClient", "Zuchito Client"),
+        ("ONECLIENT", "ZUCHITO CLIENT"),
+        ("One Client", "Zuchito Client"),
+        ("One client", "Zuchito Client"),
+        ("oneclient", "Zuchito Client"),
+        ("one client", "Zuchito Client"),
+        ("PolyPlus", "Zuchito Client"),
+        ("POLYPLUS", "ZUCHITO CLIENT"),
+        ("Poly Plus", "Zuchito Client"),
+        ("polyplus", "Zuchito Client"),
+        ("Poly+", "Zuchito Client"),
+        ("poly+", "Zuchito Client"),
+    ];
+
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let mut replaced = false;
+        for (from, to) in REPLACEMENTS {
+            let Some(after) = rest.strip_prefix(from) else {
+                continue;
+            };
+            let before_ok = text[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'));
+            let after_ok = after.chars().next().is_none_or(|c| {
+                if !c.is_alphanumeric() && !matches!(c, '_' | '/' | '\\') {
+                    if c == '.' {
+                        return !after[1..].chars().next().is_some_and(char::is_alphanumeric);
+                    }
+                    if from.ends_with('+') {
+                        c != '+'
+                    } else {
+                        c != '-'
+                    }
+                } else {
+                    false
+                }
+            });
+            if before_ok && after_ok {
+                out.push_str(to);
+                i += from.len();
+                replaced = true;
+                break;
+            }
+        }
+        if !replaced {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 #[tracing::instrument(level = "debug", skip(net))]
@@ -138,8 +231,29 @@ mod tests {
             &bodies(&[("/oneclient/bundles/disable-warnings/polyplus.md", "Poly+")]),
         );
 
-        assert_eq!(warnings.body_for("Iw9mZi4a"), Some("Poly+"));
+        assert_eq!(warnings.body_for("Iw9mZi4a"), Some("Zuchito Client"));
         assert_eq!(warnings.body_for("AANobbMI"), None);
+    }
+
+    #[test]
+    fn rebranding_keeps_urls_and_file_names_intact() {
+        let manifest = parse(
+            r#"{"mods":{"Iw9mZi4a":{"message":"/oneclient/bundles/disable-warnings/polyplus.md"}}}"#,
+        );
+        let warnings = resolve(
+            manifest,
+            &bodies(&[(
+                "/oneclient/bundles/disable-warnings/polyplus.md",
+                "OneClient keeps [Poly+](https://example.com/oneclient/polyplus) running. See https://example.com/polyplus. Do not delete polyplus.jar.",
+            )]),
+        );
+
+        assert_eq!(
+            warnings.body_for("Iw9mZi4a"),
+            Some(
+                "Zuchito Client keeps [Zuchito Client](https://example.com/oneclient/polyplus) running. See https://example.com/polyplus. Do not delete polyplus.jar."
+            )
+        );
     }
 
     #[test]

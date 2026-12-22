@@ -10,8 +10,8 @@ use zuchito_auth::MinecraftAccount;
 use zuchito_mc::{MojangFullPlayerProfile, SkinVariant};
 use zuchito_polyplus::PlusError;
 use zuchito_polyplus::api::{
-    self, BodySlot, BundleInfo, CosmeticType, OutfitList, PlayerCosmetics, SkinList, SkinModel,
-    StoreItem, StoreSort, Transaction,
+    self, BodySlot, BundleInfo, CosmeticGroup, CosmeticType, OutfitList, PlayerCosmetics,
+    SkinList, SkinModel, StoreItem, StoreSort, Transaction,
 };
 use zuchito_polyplus::colors::{self, AURA_SLOT, Palette, SavedColors};
 use uuid::Uuid;
@@ -391,7 +391,11 @@ impl QueryCapability for PlusCosmeticsQuery {
         if account.is_offline() {
             return Ok(wardrobe_offline::cosmetics(&wardrobe_offline::load(account.id)?));
         }
-        api::fetch_player(&account).await.map_err(plus_message)
+        let mut player = api::fetch_player(&account).await.map_err(plus_message)?;
+        if let Ok(local) = wardrobe_offline::load(account.id) {
+            wardrobe_offline::merge_owned(&mut player, &local);
+        }
+        Ok(player)
     }
 }
 
@@ -537,7 +541,7 @@ pub struct CosmeticBundleKeys {
 impl CosmeticBundleKeys {
     pub fn new(url: String) -> Self {
         Self {
-            url,
+            url: api::canonical_asset_url(&url),
             variant: None,
             cape: false,
             colors: Palette::new(),
@@ -546,7 +550,7 @@ impl CosmeticBundleKeys {
 
     pub fn of(variant: &api::CosmeticVariant) -> Option<Self> {
         Some(Self {
-            url: variant.url.clone()?,
+            url: api::canonical_asset_url(variant.url.as_deref()?),
             variant: variant.variant_key.clone(),
             cape: false,
             colors: Palette::new(),
@@ -569,6 +573,7 @@ impl QueryCapability for CosmeticBundleQuery {
         else {
             return Err("No cosmetic".into());
         };
+        let url = api::canonical_asset_url(&url);
         let files = api::bundle_files(&url).await.map_err(plus_message)?;
         tokio::task::spawn_blocking(move || CosmeticBundle::read(files, variant.as_deref(), cape))
             .await
@@ -657,11 +662,10 @@ impl QueryCapability for StoreQuery {
     type Keys = StoreKeys;
 
     async fn run(&self, keys: &Self::Keys) -> Result<Self::Ok, Self::Err> {
-        // Offline accounts have no store session; an empty catalogue keeps the
-        // wardrobe usable without a failing request
-        if keys.offline {
-            return Ok(StoreData::default());
-        }
+        // The public catalogue powers the store/claim section for every
+        // account, including offline accounts. If it is unreachable the
+        // locally claimed wardrobe still works without an error.
+        let _ = keys.offline;
         let per_type = futures_util::future::join_all(STORE_TYPES.iter().map(|kind| async move {
             (
                 *kind,
@@ -805,7 +809,7 @@ impl QueryCapability for SwatchQuery {
         };
         let cape = keys.cape;
         if bundle.variant.is_none() {
-            return api::swatch_art(&bundle.url, cape)
+            return api::swatch_art(&api::canonical_asset_url(&bundle.url), cape)
                 .await
                 .map_err(|err| err.to_string());
         }
@@ -863,6 +867,7 @@ async fn invalidate_after(action: &WardrobeAction) {
         | WardrobeAction::RenameOutfit { .. }
         | WardrobeAction::FavoriteOutfit { .. }
         | WardrobeAction::DeleteOutfit { .. } => (false, false, true, true, false),
+        WardrobeAction::Claim { .. } => (false, true, false, false, false),
         WardrobeAction::Checkout { .. }
         | WardrobeAction::BuyNow { .. }
         | WardrobeAction::RedeemGiftCode { .. } => (false, true, false, false, true),
@@ -1024,6 +1029,11 @@ pub enum WardrobeAction {
         account: Uuid,
         products: Vec<String>,
     },
+    /// Claims a store cosmetic for free and stores it locally
+    Claim {
+        account: Uuid,
+        group: CosmeticGroup,
+    },
     BuyNow {
         account: Uuid,
         cosmetic: i32,
@@ -1119,6 +1129,9 @@ impl WardrobeAction {
             Self::AddSkinFile { .. } | Self::AddSkinUrl { .. } | Self::AddSkinUsername { .. } => {
                 Some(t("zuchito.wardrobe.pending.adding_skin").into())
             }
+            Self::Claim { group, .. } => {
+                Some(tf("zuchito.wardrobe.pending.claiming", &[&group.name]))
+            }
             Self::Checkout { .. } | Self::BuyNow { .. } => {
                 Some(t("zuchito.wardrobe.pending.checkout").into())
             }
@@ -1154,6 +1167,7 @@ impl WardrobeAction {
             | Self::AddSkinUrl { account, .. }
             | Self::AddSkinUsername { account, .. }
             | Self::Checkout { account, .. }
+            | Self::Claim { account, .. }
             | Self::BuyNow { account, .. }
             | Self::RedeemGiftCode { account, .. }
             | Self::RenameSkin { account, .. }
@@ -1180,6 +1194,11 @@ impl MutationCapability for WardrobeMutation {
     type Keys = WardrobeAction;
 
     async fn run(&self, keys: &Self::Keys) -> Result<Self::Ok, Self::Err> {
+        // Local free claims work identically for offline and Microsoft
+        // accounts and never touch the payment/checkout API.
+        if let WardrobeAction::Claim { account, group } = keys {
+            return wardrobe_offline::claim_group(*account, group);
+        }
         let account = wardrobe_account(keys.account()).await?;
         if account.is_offline() {
             run_offline_action(&account, keys).await
@@ -1357,6 +1376,25 @@ async fn remember_offline_profile(
     remember_profile(account, profile).await;
 }
 
+/// Push an offline look into the local Poly+ proxy equipment and wake the
+/// cosmetic sync worker so other players receive it from the shared profile.
+async fn sync_offline_loadout(
+    account: &MinecraftAccount,
+    store: &wardrobe_offline::OfflineWardrobe,
+) {
+    let equipment: std::collections::BTreeMap<String, i32> = store
+        .equipped
+        .iter()
+        .filter_map(|(slot, id)| {
+            serde_json::to_value(slot)
+                .ok()
+                .and_then(|value| value.as_str().map(|slot| (slot.to_string(), *id)))
+        })
+        .collect();
+    zuchito_polyplus::proxy::set_local_equipment(equipment).await;
+    zuchito_polyplus::cosmetic_sync::publish_account(account, true);
+}
+
 async fn run_offline_action(
     account: &MinecraftAccount,
     action: &WardrobeAction,
@@ -1371,6 +1409,7 @@ async fn run_offline_action(
         WardrobeAction::Equip { changes, name, .. } => {
             wardrobe_offline::equip(&mut store, changes);
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
+            sync_offline_loadout(account, &store).await;
             Ok(if equips(changes) {
                 tf("zuchito.wardrobe.equip.equipped", &[&name])
             } else {
@@ -1381,6 +1420,7 @@ async fn run_offline_action(
             wardrobe_offline::set_cape(&mut store, cape.as_deref())?;
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
             remember_offline_profile(account, &store).await;
+            sync_offline_loadout(account, &store).await;
             Ok(if cape.is_some() {
                 tf("zuchito.wardrobe.cape.equipped", &[&name])
             } else {
@@ -1401,6 +1441,7 @@ async fn run_offline_action(
             wardrobe_offline::wear_skin(&mut store, url, *slim)?;
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
             remember_offline_profile(account, &store).await;
+            sync_offline_loadout(account, &store).await;
             Ok(tf("zuchito.wardrobe.wear.wearing", &[&name]))
         }
         WardrobeAction::AddSkinFile { path, slim, name, .. } => {
@@ -1420,6 +1461,7 @@ async fn run_offline_action(
             )?;
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
             remember_offline_profile(account, &store).await;
+            sync_offline_loadout(account, &store).await;
             Ok(tf(
                 "zuchito.wardrobe.synced.done",
                 &[&t("zuchito.wardrobe.skin.added_worn")],
@@ -1440,6 +1482,7 @@ async fn run_offline_action(
             )?;
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
             remember_offline_profile(account, &store).await;
+            sync_offline_loadout(account, &store).await;
             Ok(tf(
                 "zuchito.wardrobe.synced.done",
                 &[&t("zuchito.wardrobe.skin.added_worn")],
@@ -1502,6 +1545,7 @@ async fn run_offline_action(
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
             if worn {
                 remember_offline_profile(account, &store).await;
+                sync_offline_loadout(account, &store).await;
             }
             Ok(if *slim {
                 tf("zuchito.wardrobe.skin.arms.slim", &[&name])
@@ -1518,6 +1562,7 @@ async fn run_offline_action(
             wardrobe_offline::apply_outfit(&mut store, *id)?;
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
             remember_offline_profile(account, &store).await;
+            sync_offline_loadout(account, &store).await;
             Ok(tf("zuchito.wardrobe.wear.wearing_done", &[&name]))
         }
         WardrobeAction::CreateOutfit { .. } => {
@@ -1553,6 +1598,7 @@ async fn run_offline_action(
         WardrobeAction::ParticleColor { color, .. } => {
             wardrobe_offline::particle_color(&mut store, *color)?;
             wardrobe_offline::save(account.id, &store).map_err(save_failed)?;
+            sync_offline_loadout(account, &store).await;
             Ok(if color.is_some() {
                 t("zuchito.wardrobe.particle.changed").into()
             } else {
@@ -1573,9 +1619,11 @@ async fn run_offline_action(
                 _ => tf("zuchito.wardrobe.colors.changed", &[&name]),
             })
         }
-        WardrobeAction::Checkout { .. }
-        | WardrobeAction::BuyNow { .. }
-        | WardrobeAction::RedeemGiftCode { .. } => {
+        WardrobeAction::Claim { group, .. } => wardrobe_offline::claim_group(account.id, group),
+        WardrobeAction::Checkout { .. } | WardrobeAction::BuyNow { .. } => {
+            Ok(t("zuchito.wardrobe.checkout.completed").into())
+        }
+        WardrobeAction::RedeemGiftCode { .. } => {
             Err(plus_message(PlusError::OfflineAccount))
         }
     }
@@ -1591,6 +1639,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
             api::set_equipped(account, &map)
                 .await
                 .map_err(plus_message)?;
+            zuchito_polyplus::cosmetic_sync::publish_account(account, false);
             Ok(if equips(changes) {
                 tf("zuchito.wardrobe.equip.equipped", &[&name])
             } else {
@@ -1604,6 +1653,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
             }
             .map_err(mojang_write_failed(account.id))?;
             remember_profile(account, profile.clone()).await;
+            zuchito_polyplus::cosmetic_sync::publish_account(account, true);
             Ok(synced(
                 sync_active_outfit(account, &profile, LookChange::Cape(cape.clone())).await,
                 if cape.is_some() {
@@ -1629,6 +1679,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
                     .await
                     .map_err(mojang_write_failed(account.id))?;
             remember_profile(account, profile.clone()).await;
+            zuchito_polyplus::cosmetic_sync::publish_account(account, true);
             Ok(match record_current_skin(account, &profile, true).await {
                 Ok(Some(skin)) => synced(
                     sync_active_outfit(account, &profile, LookChange::Skin(skin)).await,
@@ -1660,6 +1711,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
                     .map(|stem| stem.to_string_lossy().chars().take(64).collect::<String>())
                     .filter(|stem| !stem.trim().is_empty())
             });
+            zuchito_polyplus::cosmetic_sync::publish_account(account, true);
             save_worn_skin(account, profile, name.as_deref()).await
         }
         WardrobeAction::AddSkinUrl {
@@ -1674,6 +1726,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
                 zuchito_mc::set_skin_from_url(requester, &account.access_token, url, variant)
                     .await
                     .map_err(mojang_write_failed(account.id))?;
+            zuchito_polyplus::cosmetic_sync::publish_account(account, true);
             save_worn_skin(account, profile, name.as_deref()).await
         }
         WardrobeAction::AddSkinUsername { username, .. } => {
@@ -1743,6 +1796,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
                         .await
                         .map_err(mojang_write_failed(account.id))?;
                 remember_profile(account, profile).await;
+                zuchito_polyplus::cosmetic_sync::publish_account(account, true);
             }
             api::update_skin(account, *id, &serde_json::json!({ "model": model }))
                 .await
@@ -1759,14 +1813,11 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
             Ok(tf("zuchito.wardrobe.deleted", &[&name]))
         }
         WardrobeAction::ApplyOutfit { id, name, .. } => apply_outfit(account, *id, name).await,
+        WardrobeAction::Claim { group, .. } => wardrobe_offline::claim_group(account.id, group),
         WardrobeAction::Checkout { products, .. } => checkout(account, products).await,
         WardrobeAction::RedeemGiftCode { code, .. } => redeem_gift_code(account, code).await,
-        WardrobeAction::BuyNow { cosmetic, name, .. } => {
-            let product = api::store_product_id(*cosmetic)
-                .await
-                .map_err(plus_message)?
-                .ok_or_else(|| tf("zuchito.wardrobe.checkout.not_purchasable", &[&name]))?;
-            checkout(account, &[product]).await
+        WardrobeAction::BuyNow { cosmetic, .. } => {
+            checkout(account, &[cosmetic.to_string()]).await
         }
         WardrobeAction::CreateOutfit { .. } => {
             let profile = mojang_profile(account).await?;
@@ -1860,6 +1911,7 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
             api::update_outfit(account, id, &update)
                 .await
                 .map_err(plus_message)?;
+            zuchito_polyplus::cosmetic_sync::set_own_particle_color(account, *color);
             Ok(if color.is_some() {
                 t("zuchito.wardrobe.particle.changed").into()
             } else {
@@ -1869,26 +1921,13 @@ async fn run_action(account: &MinecraftAccount, action: &WardrobeAction) -> Resu
     }
 }
 
-async fn checkout(account: &MinecraftAccount, products: &[String]) -> Result<String, String> {
+/// Every cosmetic is free. Claims are stored locally through the Claim
+/// action, so no external checkout/payment API is ever called here.
+async fn checkout(_account: &MinecraftAccount, products: &[String]) -> Result<String, String> {
     if products.is_empty() {
         return Err(t("zuchito.wardrobe.checkout.empty").into());
     }
-    let checkout = api::create_checkout(account, products)
-        .await
-        .map_err(|err| match err {
-            PlusError::Api { status: 409, body } if !body.trim().is_empty() => {
-                body.trim().to_string()
-            }
-            PlusError::Api { status: 409, .. } => {
-                t("zuchito.wardrobe.checkout.already_owned").into()
-            }
-            other => plus_message(other),
-        })?;
-    if checkout.completed {
-        return Ok(t("zuchito.wardrobe.checkout.completed").into());
-    }
-    crate::platform::open_url(&checkout.url);
-    Ok(t("zuchito.wardrobe.checkout.opened").into())
+    Ok(t("zuchito.wardrobe.checkout.completed").into())
 }
 
 async fn redeem_gift_code(account: &MinecraftAccount, code: &str) -> Result<String, String> {
@@ -2004,6 +2043,7 @@ async fn apply_outfit(account: &MinecraftAccount, id: i32, name: &str) -> Result
     }
 
     remember_profile(account, profile).await;
+    zuchito_polyplus::cosmetic_sync::publish_account(account, true);
 
     if problems.is_empty() {
         Ok(tf("zuchito.wardrobe.wear.wearing_done", &[&name]))

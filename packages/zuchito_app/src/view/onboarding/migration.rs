@@ -2,7 +2,7 @@ use freya::prelude::*;
 use freya::router::RouterContext;
 use zuchito_core::{MigrationDetection, MigrationSource, SourceInstance};
 
-use crate::components::{Button, Icon, IconType, ScrollArea};
+use crate::components::{Icon, IconType, ScrollArea};
 use crate::hooks::{
     ClusterBundles, migration_detection, onboarding_bundles_items, use_migration,
     use_onboarding_bundles, use_onboarding_selection,
@@ -12,7 +12,8 @@ use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
 use crate::ui::border_all_color;
 use crate::view::onboarding::{
-    choice_row_sized, onboarding_illustration, onboarding_slide, step_heading,
+    choice_row_sized, onboarding_fill_page, onboarding_illustration, onboarding_nav_action,
+    onboarding_slide, step_heading,
 };
 
 fn migrated_categories(source: &[SourceInstance]) -> Vec<String> {
@@ -109,45 +110,32 @@ impl Component for OnboardingMigration {
             ))
             .into_element();
 
+        let body = ScrollArea::new()
+            .width(Size::fill())
+            .height(Size::flex(1.0))
+            .child(content);
+
+        let nav = onboarding_nav_action(
+            Some(Route::OnboardingTerms {}),
+            t("zuchito.common.next"),
+            bundles_loaded,
+            move |()| {
+                categories.set(Some(migrated_categories(&detection.instances)));
+
+                let _ = RouterContext::get().replace(Route::OnboardingLanguage {});
+            },
+        );
+
         rect()
             .vertical()
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
-            .child(onboarding_slide(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .content(Content::Flex)
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .height(Size::fill())
-                            .center()
-                            .padding(Gaps::new_all(48.))
-                            .child(onboarding_illustration(IconType::OnboardingMigration)),
-                    )
-                    .child(
-                        rect()
-                            .vertical()
-                            .width(Size::flex(1.0))
-                            .height(Size::fill())
-                            .content(Content::Flex)
-                            .padding(Gaps::new(48., 80., 24., 24.))
-                            .child(
-                                ScrollArea::new()
-                                    .width(Size::fill())
-                                    .height(Size::flex(1.0))
-                                    .child(content),
-                            ),
-                    ),
-            ))
-            .child(migration_nav(bundles_loaded, move || {
-                categories.set(Some(migrated_categories(&detection.instances)));
-
-                let _ = RouterContext::get().replace(Route::OnboardingLanguage {});
-            }))
+            .child(onboarding_slide(onboarding_fill_page(
+                onboarding_illustration(IconType::OnboardingMigration),
+                body,
+                nav,
+            )))
             .into_element()
     }
 }
@@ -234,10 +222,14 @@ fn version_card(
     };
     let subtitle = format!("{} · {}", instance.mc_version, instance.mc_loader);
 
+    let accent = colors::brand();
     let (bg, border_color) = if selected {
-        (colors::brand(), colors::brand())
+        (
+            accent.with_a(if colors::is_light() { 22 } else { 38 }),
+            accent,
+        )
     } else {
-        (colors::page_elevated(), colors::component_border())
+        (colors::card(), colors::component_border())
     };
 
     let header = rect()
@@ -256,39 +248,31 @@ fn version_card(
                         .text(instance.folder_name.clone())
                         .font_size(text_size(14.))
                         .font_weight(FontWeight::MEDIUM)
-                        .color(if selected {
-                            colors::on_brand()
-                        } else {
-                            colors::fg_primary()
-                        }),
+                        .color(colors::fg_primary()),
                 )
                 .child(
                     label()
                         .text(subtitle)
                         .font_size(text_size(11.))
-                        .color(if selected {
-                            colors::on_brand()
-                        } else {
-                            colors::fg_secondary()
-                        }),
+                        .color(colors::fg_secondary()),
                 )
                 .child(
                     label()
                         .text(categories)
                         .font_size(text_size(11.))
-                        .color(if selected {
-                            colors::on_brand()
-                        } else {
-                            colors::fg_secondary()
-                        }),
+                        .color(colors::fg_secondary()),
                 ),
         )
         // Selection affordance only when the instance actually has files
         .maybe_child(importable.then(|| {
             if selected {
-                Icon::new(IconType::Check)
-                    .size(18.)
-                    .color(colors::on_brand())
+                rect()
+                    .width(Size::px(24.))
+                    .height(Size::px(24.))
+                    .center()
+                    .corner_radius(rounded(999.))
+                    .background(accent.with_a(40))
+                    .child(Icon::new(IconType::Check).size(14.).color(accent))
                     .into_element()
             } else {
                 label()
@@ -304,9 +288,9 @@ fn version_card(
         .width(Size::fill())
         .spacing(12.)
         .padding(Gaps::new_symmetric(12., 14.))
-        .corner_radius(rounded(10.))
+        .corner_radius(rounded(14.))
         .background(bg)
-        .border(border_all_color(1., border_color))
+        .border(border_all_color(if selected { 1.5 } else { 1. }, border_color))
         .child(header);
 
     if importable {
@@ -325,14 +309,14 @@ fn version_card(
                 label()
                     .text(t("zuchito.onboarding.migration.target.title"))
                     .font_size(text_size(12.))
-                    .color(colors::on_brand()),
+                    .color(colors::fg_secondary()),
             )
             .child(choice_row_sized(
                 t("zuchito.onboarding.migration.target.shared.title"),
                 t("zuchito.onboarding.migration.target.shared.description"),
                 !dedicated,
                 Size::auto(),
-                colors::on_brand(),
+                accent,
                 move |_| import_dedicated.set(false),
             ));
 
@@ -342,7 +326,7 @@ fn version_card(
                 t("zuchito.onboarding.migration.target.dedicated.description"),
                 dedicated,
                 Size::auto(),
-                colors::on_brand(),
+                accent,
                 move |_| import_dedicated.set(true),
             ));
         }
@@ -362,10 +346,14 @@ fn import_choice_card(
     on_press: impl FnMut(()) + 'static,
 ) -> Element {
     let mut on_press = on_press;
+    let accent = colors::brand();
     let (bg, border_color) = if active {
-        (colors::brand(), colors::brand())
+        (
+            accent.with_a(if colors::is_light() { 22 } else { 38 }),
+            accent,
+        )
     } else {
-        (colors::page_elevated(), colors::component_border())
+        (colors::card(), colors::component_border())
     };
 
     rect()
@@ -374,10 +362,10 @@ fn import_choice_card(
         .content(Content::Flex)
         .cross_align(Alignment::Center)
         .spacing(10.)
-        .padding(Gaps::new_symmetric(12., 14.))
-        .corner_radius(rounded(10.))
+        .padding(Gaps::new_symmetric(14., 16.))
+        .corner_radius(rounded(14.))
         .background(bg)
-        .border(border_all_color(1., border_color))
+        .border(border_all_color(if active { 1.5 } else { 1. }, border_color))
         .a11y_role(AccessibilityRole::Button)
         .cursor(CursorIcon::Pointer)
         .on_press(move |_| on_press(()))
@@ -391,62 +379,28 @@ fn import_choice_card(
                         .text(title.to_string())
                         .font_size(text_size(14.))
                         .font_weight(FontWeight::MEDIUM)
-                        .color(if active {
-                            colors::on_brand()
-                        } else {
-                            colors::fg_primary()
-                        }),
+                        .color(colors::fg_primary()),
                 )
                 .child(
                     label()
                         .text(subtitle.to_string())
                         .font_size(text_size(11.))
-                        .color(if active {
-                            colors::on_brand()
-                        } else {
-                            colors::fg_secondary()
-                        }),
+                        .color(colors::fg_secondary()),
                 ),
         )
         .maybe_child(
             active
                 .then(|| {
-                    Icon::new(IconType::Check)
-                        .size(16.)
-                        .color(colors::on_brand())
+                    rect()
+                        .width(Size::px(24.))
+                        .height(Size::px(24.))
+                        .center()
+                        .corner_radius(rounded(999.))
+                        .background(accent.with_a(40))
+                        .child(Icon::new(IconType::Check).size(14.).color(accent))
+                        .into_element()
                 })
-                .or_else(|| trailing.map(|i| Icon::new(i).size(16.))),
-        )
-        .into_element()
-}
-
-/// Like `onboarding_nav` but Next runs `on_next` (apply migration + navigate) instead of a plain route replace
-fn migration_nav(next_enabled: bool, on_next: impl FnMut() + 'static) -> impl IntoElement {
-    let mut on_next = on_next;
-    rect()
-        .horizontal()
-        .width(Size::fill())
-        .main_align(Alignment::End)
-        .cross_align(Alignment::Center)
-        .spacing(12.)
-        .padding(Gaps::new(0., 40., 32., 40.))
-        .child(
-            Button::new()
-                .secondary()
-                .width(Size::px(128.))
-                .on_press(move |_| {
-                    let _ = RouterContext::get().replace(Route::OnboardingTerms {});
-                })
-                .text(t("zuchito.common.back")),
-        )
-        .child(
-            Button::new()
-                .primary()
-                .width(Size::px(140.))
-                .enabled(next_enabled)
-                .on_press(move |_| on_next())
-                .text(t("zuchito.common.next"))
-                .child(Icon::new(IconType::ArrowRight).size(16.)),
+                .or_else(|| trailing.map(|i| Icon::new(i).size(16.).into_element())),
         )
         .into_element()
 }

@@ -12,6 +12,7 @@ mod minecraft;
 mod storage;
 mod support;
 mod theme_editor;
+mod updates;
 
 use freya::prelude::*;
 
@@ -27,6 +28,7 @@ pub use minecraft::SettingsMinecraft;
 pub use storage::SettingsStorage;
 pub use support::SettingsSupport;
 pub use theme_editor::SettingsThemeEditor;
+pub use updates::SettingsUpdates;
 
 use crate::{
     components::{Button, Icon, IconType},

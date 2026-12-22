@@ -11,7 +11,10 @@ use crate::hooks::{
 };
 use crate::i18n::t;
 use crate::theme::{colors, text_size};
-use crate::view::onboarding::{default_selection, onboarding_step_index, onboarding_total};
+use crate::view::onboarding::{
+    default_selection, onboarding_backdrop_glow, onboarding_backdrop_gradient, onboarding_snowfall,
+    onboarding_step_index, onboarding_total,
+};
 
 #[derive(PartialEq)]
 pub struct OnboardingShell;
@@ -51,6 +54,7 @@ impl Component for OnboardingShell {
 
         let choosing_location = *picks_location.read();
         let step_index = onboarding_step_index(&route, detected_migration, choosing_location);
+        let total_steps = onboarding_total(detected_migration, choosing_location);
 
         let onboarded = use_settings_snapshot().settings.seen_onboarding;
         let reconsent = onboarded && matches!(&route, Route::OnboardingTerms {});
@@ -72,14 +76,16 @@ impl Component for OnboardingShell {
         });
 
         let chrome = *chrome_opacity.read();
+        let holiday = crate::view::onboarding::is_holiday();
 
         rect()
             .vertical()
             .width(Size::fill())
             .height(Size::fill())
-            .background(colors::page())
+            .background(onboarding_backdrop_gradient())
             .color(colors::fg_primary())
             .overflow(Overflow::Clip)
+            .child(onboarding_backdrop_glow())
             .child(
                 rect()
                     .vertical()
@@ -87,21 +93,14 @@ impl Component for OnboardingShell {
                     .height(Size::fill())
                     .content(Content::Flex)
                     .layer(Layer::Relative(30))
-                    .maybe_child((!reconsent).then(|| {
-                        rect()
-                            .width(Size::fill())
-                            .opacity(chrome)
-                            .child(progress_bar(
-                                step_index,
-                                onboarding_total(detected_migration, choosing_location),
-                            ))
-                            .into_element()
-                    }))
                     .child(
                         rect()
                             .width(Size::fill())
                             .opacity(chrome)
-                            .child(OnboardingNavbar),
+                            .child(OnboardingNavbar {
+                                step: if reconsent { 0 } else { step_index },
+                                total: if reconsent { 0 } else { total_steps },
+                            }),
                     )
                     .child(
                         rect()
@@ -112,27 +111,13 @@ impl Component for OnboardingShell {
                             .child(copyright(chrome)),
                     ),
             )
+            .maybe_child(holiday.then(|| onboarding_snowfall(0.68)))
     }
-}
-
-fn progress_bar(step_index: usize, total: usize) -> impl IntoElement {
-    let filled = ((step_index + 1) as f32 / total as f32) * 100.;
-
-    rect()
-        .width(Size::fill())
-        .height(Size::px(3.))
-        .background(colors::ghost_overlay_hover())
-        .child(
-            rect()
-                .width(Size::percent(filled))
-                .height(Size::fill())
-                .background(colors::brand()),
-        )
 }
 
 fn copyright(opacity: f32) -> impl IntoElement {
     rect()
-        .position(Position::new_absolute().bottom(16.).left(24.))
+        .position(Position::new_absolute().bottom(5.).left(28.))
         .interactive(false)
         .opacity(opacity)
         .child(

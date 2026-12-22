@@ -83,6 +83,7 @@ pub enum SettingsTab {
     Support,
     DeveloperOptions,
     Changelog,
+    Updates,
 }
 
 impl SettingsTab {
@@ -99,6 +100,7 @@ impl SettingsTab {
             Self::Support => t("zuchito.layout.settings.tab.support"),
             Self::DeveloperOptions => t("zuchito.layout.settings.tab.developer"),
             Self::Changelog => t("zuchito.layout.settings.tab.changelog"),
+            Self::Updates => t("zuchito.layout.settings.tab.updates"),
         }
     }
 
@@ -115,6 +117,7 @@ impl SettingsTab {
             Self::Support => IconType::HelpCircle,
             Self::DeveloperOptions => IconType::CodeSnippet02,
             Self::Changelog => IconType::RefreshCcw02,
+            Self::Updates => IconType::RefreshCcw02,
         }
     }
 
@@ -131,6 +134,7 @@ impl SettingsTab {
             Self::Support => Some(Route::SettingsSupport {}),
             Self::DeveloperOptions => Some(Route::SettingsDeveloper {}),
             Self::Changelog => Some(Route::SettingsChangelog {}),
+            Self::Updates => Some(Route::SettingsUpdates {}),
         }
     }
 }
@@ -160,6 +164,7 @@ fn groups() -> [SettingsGroup; 3] {
         SettingsGroup {
             label: t("zuchito.layout.settings.group.about"),
             tabs: &[
+                SettingsTab::Updates,
                 SettingsTab::Support,
                 SettingsTab::DeveloperOptions,
                 SettingsTab::Changelog,
@@ -183,6 +188,7 @@ fn route_tab(route: &Route) -> SettingsTab {
         Route::SettingsSupport {} => SettingsTab::Support,
         Route::SettingsDeveloper {} => SettingsTab::DeveloperOptions,
         Route::SettingsChangelog {} => SettingsTab::Changelog,
+        Route::SettingsUpdates {} => SettingsTab::Updates,
         _ => SettingsTab::Appearance,
     }
 }

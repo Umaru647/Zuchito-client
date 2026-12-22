@@ -11,7 +11,8 @@ use crate::Route;
 use crate::components::Button;
 use crate::components::{
     ART_PREVIEW_EDGE, AppNavbar, CodeBlock, CrashDialog, DynamicArt, FileDropOverlay, Icon,
-    IconType, OverlayPopup, accept_drop, copy_button, use_provide_home_stack, use_provide_lobby,
+    IconType, OverlayPopup, accept_drop, copy_button, holiday, use_provide_home_stack,
+    use_provide_lobby,
 };
 use crate::i18n::{t, tf};
 use crate::layout::AnimatedAppOutlet;
@@ -118,9 +119,19 @@ impl Component for AppShell {
                     .height(Size::fill())
                     .child(AnimatedRouter::<Route>::new(AnimatedAppOutlet)),
             )
-            .maybe_child(
-                theme::is_christmas(&colors::active_theme()).then(|| festive_overlay(1.0)),
-            )
+            .maybe_child(theme::is_christmas(&colors::active_theme()).then(|| {
+                rect()
+                    .position(Position::new_absolute().top(0.).left(0.))
+                    .width(Size::percent(100.))
+                    .height(Size::percent(100.))
+                    .layer(Layer::Relative(1500))
+                    .interactive(false)
+                    .child(holiday::Snowfall {
+                        alpha: 0.85,
+                        light: colors::is_light(),
+                    })
+                    .into_element()
+            }))
             .child(FileDropOverlay {
                 hovering: drop_hovering,
                 pending: drop_pending,
@@ -229,7 +240,6 @@ pub(crate) fn appshell_overlay(alpha: f32) -> Rect {
     let alpha = alpha.clamp(0., 1.);
     let scale = |a: u8| (f32::from(a) * alpha).round() as u8;
     let top = if colors::is_light() { 215 } else { 100 };
-    let christmas = theme::is_christmas(&colors::active_theme());
 
     rect()
         .width(Size::fill())
@@ -253,57 +263,6 @@ pub(crate) fn appshell_overlay(alpha: f32) -> Rect {
                 .width(Size::fill())
                 .background(colors::page().with_a(scale(255))),
         )
-        .maybe_child(christmas.then(|| festive_overlay(alpha)))
-}
-
-/// A small string of lights and a few snow dots tucked into the bottom corners
-/// of the page backdrop while a Christmas theme is active
-fn festive_overlay(alpha: f32) -> Element {
-    let fade = |(r, g, b): (u8, u8, u8), opacity: f32| {
-        Color::from_rgb(r, g, b).with_a((opacity * alpha).round() as u8)
-    };
-    const BULBS: [(u8, u8, u8); 5] = [
-        (245, 197, 66),
-        (198, 40, 40),
-        (62, 155, 95),
-        (245, 230, 200),
-        (245, 197, 66),
-    ];
-    const SNOW: [(f32, f32, f32); 4] = [
-        (26., 22., 4.),
-        (56., 42., 2.5),
-        (94., 16., 3.),
-        (128., 36., 2.),
-    ];
-    rect()
-        .position(Position::new_absolute())
-        .width(Size::fill())
-        .height(Size::fill())
-        .interactive(false)
-        .child(
-            rect()
-                .position(Position::new_absolute().bottom(18.).right(26.))
-                .horizontal()
-                .spacing(7.)
-                .children(BULBS.map(|bulb| {
-                    rect()
-                        .width(Size::px(6.))
-                        .height(Size::px(6.))
-                        .corner_radius(CornerRadius::new_all(3.))
-                        .background(fade(bulb, 170.))
-                        .into_element()
-                })),
-        )
-        .children(SNOW.map(|(left, bottom, size)| {
-            rect()
-                .position(Position::new_absolute().left(left).bottom(bottom))
-                .width(Size::px(size))
-                .height(Size::px(size))
-                .corner_radius(CornerRadius::new_all(size / 2.))
-                .background(fade((248, 243, 230), 55.))
-                .into_element()
-        }))
-        .into_element()
 }
 
 pub const HOME_BACKGROUND_ASSET: &str = "backgrounds/CavesAndCliffs.jpg";

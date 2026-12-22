@@ -1,17 +1,21 @@
 use freya::prelude::*;
 
-use crate::components::{IconType, toggle};
+use crate::components::{Icon, IconType, toggle};
 use crate::hooks::{use_dispatch, use_onboarding_selection, use_settings_snapshot};
 use crate::i18n::t;
 use crate::routes::Route;
-use crate::theme::{colors, text_size};
+use crate::theme::{colors, rounded, text_size};
+use crate::ui::border_all_color;
 use crate::view::app::settings::appearance_picker::{section, style_picker, theme_mode_picker};
-use crate::view::app::settings::settings_row;
 use crate::view::onboarding::parallax_grid::ParallaxGrid;
 use crate::view::onboarding::{
     onboarding_compact, onboarding_dense, onboarding_illustration, onboarding_nav, onboarding_page,
     step_heading,
 };
+
+/// Below this height the style previews switch to their compact form and the stack tightens
+/// so Appearance still fits without scrolling in a 1200x800 window.
+const COMPACT_CARDS_HEIGHT: f32 = 940.;
 
 #[derive(PartialEq)]
 pub struct OnboardingPreferences;
@@ -51,11 +55,20 @@ impl Component for OnboardingPreferences {
         });
 
         let dense = onboarding_dense();
+        let compact_cards = dense
+            || Platform::get().current_window().root_size.read().height < COMPACT_CARDS_HEIGHT;
+        let spacing = if dense {
+            12.
+        } else if compact_cards {
+            16.
+        } else {
+            24.
+        };
 
         let content = rect()
             .vertical()
             .width(Size::fill())
-            .spacing(if dense { 12. } else { 24. })
+            .spacing(spacing)
             // Short windows keep just the title so Style and Theme both fit before scrolling
             .child(if dense {
                 label()
@@ -77,21 +90,22 @@ impl Component for OnboardingPreferences {
             ))
             .child(section(
                 t("zuchito.onboarding.preferences.style"),
-                style_picker(&settings.theme, dense, false),
+                style_picker(&settings.theme, compact_cards, false),
             ))
             .child(section(
                 t("zuchito.onboarding.preferences.motion"),
                 rect()
-                    .vertical()
+                    .horizontal()
                     .width(Size::fill())
-                    .spacing(8.)
-                    .child(settings_row(
+                    .content(Content::Flex)
+                    .spacing(10.)
+                    .child(preference_toggle(
                         IconType::Play,
                         t("zuchito.onboarding.preferences.animations.title"),
                         t("zuchito.onboarding.preferences.animations.description"),
                         toggle(animations_on),
                     ))
-                    .child(settings_row(
+                    .child(preference_toggle(
                         IconType::Eye,
                         t("zuchito.onboarding.preferences.parallax.title"),
                         t("zuchito.onboarding.preferences.parallax.description"),
@@ -139,4 +153,57 @@ impl Component for OnboardingPreferences {
             ),
         )
     }
+}
+
+fn preference_toggle(
+    icon: IconType,
+    title: &'static str,
+    description: &'static str,
+    trailing: impl IntoElement,
+) -> impl IntoElement {
+    rect()
+        .horizontal()
+        .width(Size::flex(1.0))
+        .min_height(Size::px(84.))
+        .content(Content::Flex)
+        .cross_align(Alignment::Center)
+        .spacing(12.)
+        .padding(Gaps::new_symmetric(12., 14.))
+        .corner_radius(rounded(14.))
+        .background(colors::card())
+        .border(border_all_color(1., colors::component_border()))
+        .child(
+            rect()
+                .width(Size::px(32.))
+                .height(Size::px(32.))
+                .center()
+                .corner_radius(rounded(9.))
+                .background(colors::component_bg())
+                .child(
+                    Icon::new(icon)
+                        .size(17.)
+                        .color(colors::fg_secondary()),
+                ),
+        )
+        .child(
+            rect()
+                .vertical()
+                .width(Size::flex(1.0))
+                .spacing(2.)
+                .child(
+                    label()
+                        .text(title)
+                        .font_size(text_size(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(colors::fg_primary()),
+                )
+                .child(
+                    label()
+                        .text(description)
+                        .font_size(text_size(12.))
+                        .color(colors::fg_secondary()),
+                ),
+        )
+        .child(trailing)
+        .into_element()
 }

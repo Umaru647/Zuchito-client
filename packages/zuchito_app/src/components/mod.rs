@@ -25,6 +25,7 @@ mod file_drop;
 mod filter_menu;
 mod flagged_install_popup;
 mod generic_prompt;
+pub(crate) mod holiday;
 mod home_stack;
 mod icons;
 mod incompatible_install_popup;

@@ -13,7 +13,8 @@ use uuid::Uuid;
 use zuchito_common::paths;
 use zuchito_mc::{MojangCape, MojangFullPlayerProfile, MojangSkin, SkinVariant};
 use zuchito_polyplus::api::{
-    self, BodySlot, OutfitInfo, OutfitList, PlayerCosmetics, SkinInfo, SkinList, SkinModel,
+    self, BodySlot, CosmeticGroup, CosmeticType, EmoteInfo, OutfitInfo, OutfitList,
+    PlayerCosmetics, SkinInfo, SkinList, SkinModel,
 };
 use zuchito_polyplus::colors::SavedColors;
 
@@ -58,6 +59,12 @@ pub struct OfflineWardrobe {
     pub equipped: HashMap<BodySlot, i32>,
     pub particle_color: Option<i32>,
     pub colors: SavedColors,
+    /// Cosmetics claimed for free from the store. Kept for both offline and
+    /// Microsoft accounts so free claims survive restarts and work offline.
+    #[serde(default)]
+    pub owned_groups: Vec<CosmeticGroup>,
+    #[serde(default)]
+    pub owned_emotes: Vec<EmoteInfo>,
     pub next_skin_id: i32,
     pub next_cape_id: i32,
     pub next_outfit_id: i32,
@@ -75,6 +82,8 @@ impl Default for OfflineWardrobe {
             equipped: HashMap::new(),
             particle_color: None,
             colors: SavedColors::default(),
+            owned_groups: Vec::new(),
+            owned_emotes: Vec::new(),
             next_skin_id: 1,
             next_cape_id: 1,
             next_outfit_id: 1,
@@ -84,6 +93,23 @@ impl Default for OfflineWardrobe {
 
 impl OfflineWardrobe {
     fn normalize(&mut self) {
+        // Claimed cosmetics save asset URLs built from the loopback proxy port
+        // of the run they were claimed in; rebuild them for the current one.
+        for group in &mut self.owned_groups {
+            for variant in &mut group.variants {
+                if let Some(url) = &mut variant.url {
+                    *url = api::canonical_asset_url(url);
+                }
+                if let Some(url) = &mut variant.cover_url {
+                    *url = api::canonical_asset_url(url);
+                }
+            }
+        }
+        for emote in &mut self.owned_emotes {
+            if let Some(url) = &mut emote.url {
+                *url = api::canonical_asset_url(url);
+            }
+        }
         self.next_skin_id = self
             .next_skin_id
             .max(self.skins.iter().map(|skin| skin.id).max().unwrap_or(0) + 1)
@@ -371,10 +397,93 @@ pub fn outfit_list(state: &OfflineWardrobe) -> OutfitList {
 
 pub fn cosmetics(state: &OfflineWardrobe) -> PlayerCosmetics {
     PlayerCosmetics {
+        cosmetics: state.owned_groups.clone(),
+        emotes: state.owned_emotes.clone(),
         equipped: state.equipped.clone(),
         particle_color: state.particle_color,
-        ..Default::default()
+        expiring: HashMap::new(),
     }
+}
+
+/// Adds everything stored locally as owned to a server-provided player
+/// profile, so items claimed for free are available for Microsoft accounts too.
+pub fn merge_owned(player: &mut PlayerCosmetics, state: &OfflineWardrobe) {
+    for group in &state.owned_groups {
+        let exists = player
+            .cosmetics
+            .iter()
+            .any(|owned| owned.key() == group.key() && owned.kind == group.kind);
+        if exists {
+            if let Some(owned) = player
+                .cosmetics
+                .iter_mut()
+                .find(|owned| owned.key() == group.key() && owned.kind == group.kind)
+            {
+                for variant in &group.variants {
+                    if !owned.variants.iter().any(|entry| entry.id == variant.id) {
+                        owned.variants.push(variant.clone());
+                    }
+                }
+            }
+        } else {
+            player.cosmetics.push(group.clone());
+        }
+    }
+    for emote in &state.owned_emotes {
+        if !player.emotes.iter().any(|owned| owned.id == emote.id) {
+            player.emotes.push(emote.clone());
+        }
+    }
+}
+
+/// Claims a store cosmetic locally for free. Emotes are stored separately;
+/// everything else keeps the group metadata needed to preview and equip it.
+pub fn claim_group(account: Uuid, group: &CosmeticGroup) -> Result<String, String> {
+    let mut state = load(account)?;
+    let name = if group.kind == CosmeticType::Emote {
+        let first_name = group
+            .variants
+            .first()
+            .map_or(group.name.clone(), |variant| variant.name.clone());
+        for variant in &group.variants {
+            let emote = EmoteInfo {
+                id: variant.id,
+                name: if variant.name.trim().is_empty() {
+                    group.name.clone()
+                } else {
+                    variant.name.clone()
+                },
+                url: variant.url.clone(),
+            };
+            if let Some(existing) = state
+                .owned_emotes
+                .iter_mut()
+                .find(|owned| owned.id == emote.id)
+            {
+                *existing = emote;
+            } else {
+                state.owned_emotes.push(emote);
+            }
+        }
+        first_name
+    } else {
+        if let Some(existing) = state
+            .owned_groups
+            .iter_mut()
+            .find(|owned| owned.key() == group.key() && owned.kind == group.kind)
+        {
+            for variant in &group.variants {
+                if !existing.variants.iter().any(|entry| entry.id == variant.id) {
+                    existing.variants.push(variant.clone());
+                }
+            }
+        } else {
+            state.owned_groups.push(group.clone());
+        }
+        group.name.clone()
+    };
+    save(account, &state).map_err(|err| tf("zuchito.wardrobe.offline.save_failed", &[&err]))?;
+    Ok(tf("zuchito.wardrobe.claim.done", &[&name]))
 }
 
 fn sync_outfit_skin(state: &mut OfflineWardrobe, skin_id: Option<i32>) {
@@ -623,11 +732,10 @@ pub fn delete_outfit(state: &mut OfflineWardrobe, id: i32) -> Result<(), String>
 }
 
 pub fn particle_color(state: &mut OfflineWardrobe, color: Option<i32>) -> Result<(), String> {
-    let Some(id) = state.active_outfit_id else {
-        return Err(t("zuchito.wardrobe.particle.no_outfit").into());
-    };
     state.particle_color = color;
-    if let Some(outfit) = state.outfits.iter_mut().find(|outfit| outfit.id == id) {
+    if let Some(id) = state.active_outfit_id
+        && let Some(outfit) = state.outfits.iter_mut().find(|outfit| outfit.id == id)
+    {
         outfit.particle_color = color;
     }
     Ok(())
@@ -905,6 +1013,71 @@ mod tests {
         let state = load_from(&path).unwrap();
         assert_eq!(state, OfflineWardrobe::default());
         assert_eq!(load_from(&dir.join("missing.json")).unwrap(), OfflineWardrobe::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stale_proxy_asset_urls_are_rebuilt_on_load() {
+        let dir = temp_dir();
+        let path = dir.join("wardrobe.json");
+        let stale_group = CosmeticGroup {
+            id: 285,
+            grouped: true,
+            kind: CosmeticType::Cape,
+            name: "Cat Cape".to_string(),
+            allowed_slots: vec![BodySlot::Cape],
+            variants: vec![
+                api::CosmeticVariant {
+                    id: 289,
+                    name: "Cat".to_string(),
+                    model: None,
+                    allowed_slots: vec![BodySlot::Cape],
+                    url: Some("http://127.0.0.1:1345/asset/832".to_string()),
+                    cover_url: Some("http://127.0.0.1:1345/asset/833".to_string()),
+                    variant_key: None,
+                    hash: String::new(),
+                },
+                api::CosmeticVariant {
+                    id: 290,
+                    name: "CDN".to_string(),
+                    model: None,
+                    allowed_slots: vec![BodySlot::Cape],
+                    url: Some("https://plus.r2.polyfrost.org/capes/x.png".to_string()),
+                    cover_url: None,
+                    variant_key: None,
+                    hash: String::new(),
+                },
+            ],
+        };
+        let state = OfflineWardrobe {
+            owned_groups: vec![stale_group],
+            owned_emotes: vec![EmoteInfo {
+                id: 30,
+                name: "Wave".to_string(),
+                url: Some("http://127.0.0.1:1345/asset/900".to_string()),
+            }],
+            ..Default::default()
+        };
+        save_to(&path, &state).unwrap();
+
+        let loaded = load_from(&path).unwrap();
+        let asset = api::asset_url(832);
+        let cover = api::asset_url(833);
+        let emote = api::asset_url(900);
+        let variant = &loaded.owned_groups[0].variants[0];
+        assert_eq!(variant.url.as_deref(), Some(asset.as_str()));
+        assert_eq!(variant.cover_url.as_deref(), Some(cover.as_str()));
+        assert_eq!(
+            loaded.owned_groups[0].variants[1].url.as_deref(),
+            Some("https://plus.r2.polyfrost.org/capes/x.png")
+        );
+        assert_eq!(loaded.owned_emotes[0].url.as_deref(), Some(emote.as_str()));
+        // The canonical view is what the wardrobe queries consume
+        let canonical = cosmetics(&loaded);
+        assert_eq!(
+            canonical.cosmetics[0].variants[0].url.as_deref(),
+            Some(asset.as_str())
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

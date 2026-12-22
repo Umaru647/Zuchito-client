@@ -17,7 +17,9 @@ use crate::{PlusError, REQUEST_TIMEOUT, base_url, plus_blocked};
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(100 * 60);
 const TOKEN_EXPIRY: Duration = Duration::from_secs(115 * 60);
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+// Texture and bundle files are small; a stalled host must settle rather than
+// leaving cards, swatches and previews loading for two minutes.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 static CLIENT: LazyLock<Result<reqwest::Client, String>> =
     LazyLock::new(|| build_socket_client().map_err(|err| err.to_string()));
@@ -25,6 +27,38 @@ static CLIENT: LazyLock<Result<reqwest::Client, String>> =
 type CachedTokens = HashMap<(String, Uuid), (String, Instant)>;
 
 static TOKENS: LazyLock<Mutex<CachedTokens>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Tokens handed to the in-game mod this launch, mapped to the launcher
+/// account they belong to.  The loopback proxy uses this to tell offline and
+/// Microsoft sessions apart and to authenticate synthetic sync packets.
+static LAUNCH_TOKENS: LazyLock<std::sync::Mutex<HashMap<String, MinecraftAccount>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn register_launch_token(token: &str, account: &MinecraftAccount) {
+    if token.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut tokens) = LAUNCH_TOKENS.lock() {
+        tokens.insert(token.to_string(), account.clone());
+    }
+}
+
+/// The launcher account a game handoff token belongs to, if it was issued by
+/// this launcher in the current session.
+#[must_use]
+pub fn account_for_token(token: &str) -> Option<MinecraftAccount> {
+    LAUNCH_TOKENS
+        .lock()
+        .ok()
+        .and_then(|tokens| tokens.get(token).cloned())
+}
+
+/// Deterministic placeholder token for offline accounts.  The mod sends it
+/// to the loopback proxy, which serves the local sync websocket instead of
+/// forwarding it to Poly+.
+fn offline_launch_token(account: &MinecraftAccount) -> String {
+    format!("zuchito-offline-{}", account.id.simple())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -89,7 +123,7 @@ impl CosmeticType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CosmeticVariant {
     pub id: i32,
     pub name: String,
@@ -111,7 +145,7 @@ pub struct CosmeticVariant {
 /// Group ids and ungrouped cosmetic ids overlap, so an id alone is ambiguous
 pub type GroupKey = (i32, bool);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CosmeticGroup {
     pub id: i32,
     #[serde(default)]
@@ -157,7 +191,7 @@ impl CosmeticGroup {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EmoteInfo {
     pub id: i32,
     pub name: String,
@@ -298,12 +332,23 @@ pub(crate) async fn token_for(
 }
 
 pub async fn launch_token(account: &MinecraftAccount) -> Option<String> {
-    if plus_blocked() || !account.is_microsoft() {
+    if plus_blocked() {
+        return None;
+    }
+    if account.is_offline() {
+        let token = offline_launch_token(account);
+        register_launch_token(&token, account);
+        return Some(token);
+    }
+    if !account.is_microsoft() {
         return None;
     }
 
     match tokio::time::timeout(HANDOFF_TIMEOUT, token_for(account, None)).await {
-        Ok(Ok(token)) => Some(token),
+        Ok(Ok(token)) => {
+            register_launch_token(&token, account);
+            Some(token)
+        }
         Ok(Err(err)) => {
             tracing::debug!("[plus] no token to hand to the game: {err}");
             None
@@ -863,6 +908,37 @@ pub fn asset_url(id: i32) -> String {
     format!("{}/asset/{id}", base_url())
 }
 
+/// Asset id of a `/asset/<id>` URL, whatever host it was saved with.
+fn asset_id_from_url(url: &str) -> Option<i32> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let mut segments = parsed
+        .path_segments()?
+        .filter(|segment| !segment.is_empty());
+    if segments.next()? != "asset" {
+        return None;
+    }
+    let id = segments.next()?.parse::<i32>().ok()?;
+    if id <= 0 || segments.next().is_some() {
+        return None;
+    }
+    Some(id)
+}
+
+fn rewrite_asset_url(base: &str, url: &str) -> Option<String> {
+    let id = asset_id_from_url(url)?;
+    Some(format!("{}/asset/{id}", base.trim_end_matches('/')))
+}
+
+/// Rebuilds a saved `/asset/<id>` URL against the current base URL.
+///
+/// Claimed cosmetics persist their asset URLs. The launcher proxies Poly+
+/// through an ephemeral loopback port, so URLs saved in one run carry a dead
+/// port on the next one; other URLs (CDN, Mojang, `local:`) pass through.
+#[must_use]
+pub fn canonical_asset_url(url: &str) -> String {
+    rewrite_asset_url(&base_url(), url).unwrap_or_else(|| url.to_string())
+}
+
 async fn get_public<T: DeserializeOwned>(
     path: &str,
     query: &[(&str, String)],
@@ -1356,5 +1432,46 @@ mod tests {
 
         assert!(!add_glow(&mut image::RgbaImage::new(4, 4), &glow));
         assert!(!add_glow(&mut image([0; 4]), b"not a png"));
+    }
+
+    #[test]
+    fn saved_asset_urls_follow_the_current_proxy_port() {
+        assert_eq!(
+            rewrite_asset_url(
+                "http://127.0.0.1:5000",
+                "http://127.0.0.1:1345/asset/832"
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:5000/asset/832")
+        );
+        assert_eq!(
+            rewrite_asset_url(
+                "https://plus.polyfrost.org/",
+                "http://127.0.0.1:1345/asset/832/"
+            )
+            .as_deref(),
+            Some("https://plus.polyfrost.org/asset/832")
+        );
+    }
+
+    #[test]
+    fn canonical_asset_url_only_rewrites_asset_paths() {
+        let current = asset_url(832);
+        assert_eq!(
+            canonical_asset_url("http://127.0.0.1:1345/asset/832"),
+            current
+        );
+        assert_eq!(canonical_asset_url(&current), current);
+
+        for untouched in [
+            "https://plus.r2.polyfrost.org/capes/019f07db.png",
+            "https://textures.minecraft.net/texture/abc",
+            "local:abc.png",
+            "http://127.0.0.1:1345/assets/832",
+            "http://127.0.0.1:1345/asset/not-a-number",
+            "not a url",
+        ] {
+            assert_eq!(canonical_asset_url(untouched), untouched);
+        }
     }
 }

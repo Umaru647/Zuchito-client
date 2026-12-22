@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use freya::prelude::*;
 use zuchito_content::packages::ProviderId;
 
-use crate::components::ScrollArea;
+use crate::components::{IconType, ScrollArea};
 use crate::hooks::{
     ClusterBundles, onboarding_bundles_items, package_meta_batch, query_error, query_is_loading,
     use_onboarding_bundles, use_onboarding_selection, use_package_meta_batch,
@@ -15,7 +15,8 @@ use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
 use crate::ui::{border_all_color, fixed_grid};
 use crate::view::onboarding::{
-    bundle_taken, onboarding_nav, onboarding_slide, pkg_key, step_heading,
+    bundle_taken, onboarding_fill_page, onboarding_illustration, onboarding_nav,
+    onboarding_slide, pkg_key, step_heading,
 };
 
 mod row;
@@ -149,48 +150,51 @@ impl Component for OnboardingBundles {
 
         let nothing_to_ask = extras.is_empty();
 
+        let content = rect()
+            .vertical()
+            .width(Size::fill())
+            .height(Size::flex(1.0))
+            .content(Content::Flex)
+            .spacing(16.)
+            .child(step_heading(
+                t("zuchito.onboarding.bundles.title"),
+                t("zuchito.onboarding.bundles.subtitle"),
+            ))
+            .child(
+                rect()
+                    .vertical()
+                    .width(Size::fill())
+                    .height(Size::flex(1.0))
+                    .content(Content::Flex)
+                    .corner_radius(rounded(16.))
+                    .overflow(Overflow::Clip)
+                    .background(colors::card())
+                    .border(border_all_color(1., colors::component_border()))
+                    .padding(Gaps::new_all(12.))
+                    .child(
+                        ScrollArea::new()
+                            .width(Size::fill())
+                            .height(Size::flex(1.0))
+                            .spacing(20.)
+                            .children(sections),
+                    )
+                    .maybe_child(nothing_to_ask.then(|| empty_hint(&catalog_msg))),
+            );
+
         rect()
             .vertical()
             .width(Size::fill())
             .height(Size::fill())
             .content(Content::Flex)
-            .child(onboarding_slide(
-                rect()
-                    .vertical()
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .content(Content::Flex)
-                    .padding(Gaps::new(40., 80., 12., 80.))
-                    .spacing(16.)
-                    .child(step_heading(
-                        t("zuchito.onboarding.bundles.title"),
-                        t("zuchito.onboarding.bundles.subtitle"),
-                    ))
-                    .child(
-                        rect()
-                            .vertical()
-                            .width(Size::fill())
-                            .height(Size::flex(1.0))
-                            .content(Content::Flex)
-                            .corner_radius(rounded(12.))
-                            .background(colors::page_elevated())
-                            .border(border_all_color(1., colors::component_border()))
-                            .padding(Gaps::new_all(12.))
-                            .child(
-                                ScrollArea::new()
-                                    .width(Size::fill())
-                                    .height(Size::flex(1.0))
-                                    .spacing(20.)
-                                    .children(sections),
-                            )
-                            .maybe_child(nothing_to_ask.then(|| empty_hint(&catalog_msg))),
-                    ),
-            ))
-            .child(onboarding_nav(
-                Some(Route::OnboardingBundlePicker {}),
-                Route::OnboardingPreferences {},
-                bundles_loaded,
-            ))
+            .child(onboarding_slide(onboarding_fill_page(
+                onboarding_illustration(IconType::OnboardingComplete),
+                content,
+                onboarding_nav(
+                    Some(Route::OnboardingBundlePicker {}),
+                    Route::OnboardingPreferences {},
+                    bundles_loaded,
+                ),
+            )))
     }
 }
 

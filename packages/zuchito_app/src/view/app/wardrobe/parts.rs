@@ -91,7 +91,6 @@ pub(super) struct Rename {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BadgeStyle {
     New,
-    Sale,
     Accent,
 }
 
@@ -119,7 +118,6 @@ impl Badge {
 fn badge_tab(badge: &Badge) -> Element {
     let (background, color) = match badge.style {
         BadgeStyle::New => (colors::success(), colors::fg_primary()),
-        BadgeStyle::Sale => (colors::fg_primary(), colors::page()),
         BadgeStyle::Accent => (colors::brand(), colors::on_brand()),
     };
     rect()
@@ -160,55 +158,6 @@ pub(super) fn detail_text(text: impl Into<String>) -> Element {
 
 pub(super) fn money(amount: f32) -> String {
     format!("${amount:.2}")
-}
-
-pub(super) fn price_label(
-    base: Option<f32>,
-    final_price: Option<f32>,
-    discounted: bool,
-) -> Element {
-    let row = rect()
-        .horizontal()
-        .cross_align(Alignment::Center)
-        .spacing(4.);
-    let row = match final_price {
-        None => row.child(
-            label()
-                .text("—")
-                .font_size(text_size(14.))
-                .color(colors::fg_secondary()),
-        ),
-        Some(price) if price <= 0. => row.child(
-            label()
-                .text(t("zuchito.wardrobe.price.free"))
-                .font_size(text_size(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .color(colors::success()),
-        ),
-        Some(price) if discounted && base.is_some() => row
-            .child(
-                label()
-                    .text(money(base.unwrap_or_default()))
-                    .font_size(text_size(10.))
-                    .text_decoration(TextDecoration::LineThrough)
-                    .color(colors::fg_secondary()),
-            )
-            .child(
-                label()
-                    .text(money(price))
-                    .font_size(text_size(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .color(colors::success()),
-            ),
-        Some(price) => row.child(
-            label()
-                .text(money(price))
-                .font_size(text_size(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .color(colors::fg_primary()),
-        ),
-    };
-    row.into_element()
 }
 
 #[derive(Clone, PartialEq)]

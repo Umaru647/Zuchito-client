@@ -666,6 +666,9 @@ async fn start(
     } else {
         tracing::warn!(cluster_id, "local Poly+ proxy is not running; mod will use the default backend");
     }
+    if let Some(path) = zuchito_polyplus::cosmetic_sync::bridge_cache_path() {
+        jvm_args.push(format!("-Dzuchito.cosmeticSync.cache={}", path.display()));
+    }
     #[cfg(target_os = "linux")]
     jvm_args.extend(wayland_only_jvm_args(
         std::env::var_os("DISPLAY"),
@@ -709,6 +712,7 @@ async fn start(
 
     apply_env(&mut command, &profile);
 
+    zuchito_polyplus::cosmetic_sync::prepare_launch(account).await;
     if let Some(token) = zuchito_polyplus::api::launch_token(account).await {
         command
             .env("POLYPLUS_TOKEN", token)

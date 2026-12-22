@@ -20,15 +20,44 @@ use serde_json::Value;
 
 /// Bump when the embedded brand assets or patch rules change so cached
 /// branded jars are rebuilt.
-const BRAND_REVISION: &str = "7";
+const BRAND_REVISION: &str = "13";
 
 const LOBBY_CHROME_CLASS: &str = "org/polyfrost/polyplus/client/gui/lobbyshell/LobbyChromeKt.class";
+const MENU_CHROME_CLASS: &str = "org/polyfrost/polyplus/client/gui/lobbyshell/MenuChromeKt.class";
 const MAIN_MENU_SCREEN_CLASS: &str =
     "org/polyfrost/polyplus/client/gui/PolyPlusMainMenuScreenKt.class";
+const CLIENT_WATERMARK_CLASS: &str = "org/polyfrost/polyplus/client/gui/ClientWatermark.class";
+const ONBOARDING_CLASS: &str =
+    "org/polyfrost/polyplus/client/gui/PolyPlusOnboardingScreenKt.class";
+const EVENT_TEXT_CLASS: &str =
+    "org/polyfrost/polyplus/client/gui/events/EventTextKt.class";
+const EVENTS_PAGE_CLASS: &str =
+    "org/polyfrost/polyplus/client/gui/events/EventsPageKt.class";
+const EVENTS_REPOSITORY_CLASS: &str =
+    "org/polyfrost/polyplus/client/events/EventsRepository.class";
+const REQUIREMENT_PROGRESS_CLASS: &str =
+    "org/polyfrost/polyplus/client/network/http/responses/RequirementProgress.class";
+const ACCOUNT_SWITCHER_CLASS: &str =
+    "org/polyfrost/polyplus/client/gui/AccountSwitcherKt.class";
+const ONECONFIG_HUD_ISLAND_CLASS: &str =
+    "org/polyfrost/oneconfig/internal/ui/hud/screens/HudIslandKt.class";
+const LOCAL_SKIN_OVERRIDE_CLASS: &str =
+    "org/polyfrost/polyplus/client/cosmetics/LocalSkinOverride.class";
+const PLAYER_SKIN_CACHE_CLASS: &str =
+    "org/polyfrost/polyplus/client/cosmetics/PlayerSkinCache.class";
+const REMOTE_SKIN_BRIDGE_CLASS: &str =
+    "org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge.class";
+const REMOTE_SKIN_BRIDGE_ENTRY_CLASS: &str =
+    "org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge$Entry.class";
 const POLYPLUS_DISCORD_URL: &str = "https://polyfrost.org/discord";
 const ZUCHITO_DISCORD_URL: &str = "https://discord.gg/eqvGAnxyME";
 const MAIN_MENU_LOGO_SVG: &str = "assets/polyplus/mainmenu/logo.svg";
 const MAIN_MENU_LOGO_PNG: &str = "assets/polyplus/mainmenu/logo.png";
+const FOOTER_LOGO_NAME: &str = "footer-logo";
+const FOOTER_LOGO_PNG: &str = "assets/polyplus/mainmenu/footer-logo.png";
+const REBRANDED_DISCORD_REQUIREMENT: &str = "Finish 1 task to open";
+const REQUIREMENT_MET: &str = "Done";
+const REQUIREMENT_NOT_MET: &str = "Ready";
 
 const BRAND_ASSETS: &[(&str, &[u8])] = &[
     (
@@ -46,6 +75,10 @@ const BRAND_ASSETS: &[(&str, &[u8])] = &[
     (
         "assets/polyplus/mainmenu/footer-logo.svg",
         include_bytes!("../assets/brand/mainmenu/footer-logo.svg"),
+    ),
+    (
+        FOOTER_LOGO_PNG,
+        include_bytes!("../assets/brand/mainmenu/footer-logo.png"),
     ),
     (
         "assets/polyplus/mainmenu/avatar.png",
@@ -92,6 +125,18 @@ const BRAND_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/brand/textures/nameplate/badge_outline.png"),
     ),
     ("icon.png", include_bytes!("../assets/brand/icon.png")),
+    (
+        REMOTE_SKIN_BRIDGE_CLASS,
+        include_bytes!(
+            "../assets/brand/classes/org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge.class"
+        ),
+    ),
+    (
+        REMOTE_SKIN_BRIDGE_ENTRY_CLASS,
+        include_bytes!(
+            "../assets/brand/classes/org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge$Entry.class"
+        ),
+    ),
 ];
 
 const FABRIC_MOD_JSON: &str = "fabric.mod.json";
@@ -557,7 +602,21 @@ fn brand_entry_bytes(name: &str, original: &[u8]) -> Result<Option<Vec<u8>>, Bra
         })?;
         return Ok(Some(body));
     }
-    let targeted_class = name == LOBBY_CHROME_CLASS || name == MAIN_MENU_SCREEN_CLASS;
+    let targeted_class = matches!(
+        name,
+        LOBBY_CHROME_CLASS
+            | MENU_CHROME_CLASS
+            | MAIN_MENU_SCREEN_CLASS
+            | CLIENT_WATERMARK_CLASS
+            | ONBOARDING_CLASS
+            | EVENT_TEXT_CLASS
+            | EVENTS_PAGE_CLASS
+            | EVENTS_REPOSITORY_CLASS
+            | REQUIREMENT_PROGRESS_CLASS
+            | ACCOUNT_SWITCHER_CLASS
+            | LOCAL_SKIN_OVERRIDE_CLASS
+            | PLAYER_SKIN_CACHE_CLASS
+    );
     if name.ends_with(".class")
         && (targeted_class
             || contains_ignore_ascii_case(original, b"oneclient")
@@ -809,7 +868,7 @@ fn patch_oneconfig_jar_at(
                 return patch_oneconfig_lang_file(bytes);
             }
             if name.ends_with(".class") {
-                if !contains_exact(bytes, b"OneConfig") {
+                if name != ONECONFIG_HUD_ISLAND_CLASS && !contains_exact(bytes, b"OneConfig") {
                     return Ok(None);
                 }
                 return patch_oneconfig_class(name, bytes);
@@ -967,6 +1026,7 @@ fn transform_oneconfig_annotation_value(class_name: &str, text: &str) -> Option<
 // Class file constant-pool patcher
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct CpEntry {
     tag: u8,
     raw: Vec<u8>,
@@ -1110,27 +1170,50 @@ fn patch_class(class_name: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>, BrandE
         transform_annotation_value,
         transform_string_literal,
     )?;
-    if class_name != MAIN_MENU_SCREEN_CLASS {
+    let mut out = match &patched {
+        Some(patched) => patched.clone(),
+        None => bytes.to_vec(),
+    };
+    let changed = match class_name {
+        MAIN_MENU_SCREEN_CLASS => strip_main_logo_shadow(class_name, &mut out)?,
+        CLIENT_WATERMARK_CLASS => patch_client_watermark(class_name, &mut out)?,
+        ONBOARDING_CLASS => patch_onboarding_logo(class_name, &mut out)?,
+        LOBBY_CHROME_CLASS => patch_lobby_footer_logo(class_name, &mut out)?,
+        MENU_CHROME_CLASS => patch_wordmark_logo(class_name, &mut out)?,
+        EVENTS_PAGE_CLASS => patch_events_page_requirement_row(class_name, &mut out)?,
+        EVENTS_REPOSITORY_CLASS => patch_events_repository_disable_events(class_name, &mut out)?,
+        REQUIREMENT_PROGRESS_CLASS => patch_requirement_get_met(class_name, &mut out)?,
+        ACCOUNT_SWITCHER_CLASS => patch_account_switcher_discord_link(class_name, &mut out)?,
+        LOCAL_SKIN_OVERRIDE_CLASS => patch_local_skin_override(class_name, &mut out)?,
+        PLAYER_SKIN_CACHE_CLASS => {
+            let skin_changed = patch_player_skin_cache_override(class_name, &mut out)?;
+            let cape_changed = patch_player_skin_cache_cape(class_name, &mut out)?;
+            skin_changed || cape_changed
+        }
+        _ => false,
+    };
+    if changed { Ok(Some(out)) } else { Ok(patched) }
+}
+
+fn patch_oneconfig_class(class_name: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>, BrandError> {
+    let patched = patch_class_with(
+        class_name,
+        bytes,
+        transform_oneconfig_annotation_value,
+        transform_oneconfig_string_literal,
+    )?;
+    if class_name != ONECONFIG_HUD_ISLAND_CLASS {
         return Ok(patched);
     }
     let mut out = match &patched {
         Some(patched) => patched.clone(),
         None => bytes.to_vec(),
     };
-    if strip_main_logo_shadow(class_name, &mut out)? {
+    if patch_hud_island_brand_marks(class_name, &mut out)? {
         Ok(Some(out))
     } else {
         Ok(patched)
     }
-}
-
-fn patch_oneconfig_class(class_name: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>, BrandError> {
-    patch_class_with(
-        class_name,
-        bytes,
-        transform_oneconfig_annotation_value,
-        transform_oneconfig_string_literal,
-    )
 }
 
 fn patch_class_with<A, S>(
@@ -1265,6 +1348,354 @@ where
     Ok(Some(out))
 }
 
+fn append_cp_entry(
+    class_name: &str,
+    entries: &mut Vec<Option<CpEntry>>,
+    tag: u8,
+    raw: &[u8],
+) -> Result<u16, BrandError> {
+    if entries.len() >= u16::MAX as usize {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool is full".into(),
+        });
+    }
+    let index = entries.len() as u16;
+    let mut bytes = Vec::with_capacity(1 + raw.len());
+    bytes.push(tag);
+    bytes.extend_from_slice(raw);
+    entries.push(Some(CpEntry {
+        tag,
+        raw: bytes,
+        utf8: None,
+    }));
+    Ok(index)
+}
+
+fn append_cp_utf8(
+    class_name: &str,
+    entries: &mut Vec<Option<CpEntry>>,
+    text: &str,
+) -> Result<u16, BrandError> {
+    if text.len() > u16::MAX as usize {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "utf8 constant is too long".into(),
+        });
+    }
+    if entries.len() >= u16::MAX as usize {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool is full".into(),
+        });
+    }
+    let index = entries.len() as u16;
+    let mut raw = Vec::with_capacity(3 + text.len());
+    raw.push(1);
+    raw.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    raw.extend_from_slice(text.as_bytes());
+    entries.push(Some(CpEntry {
+        tag: 1,
+        raw,
+        utf8: Some(text.to_owned()),
+    }));
+    Ok(index)
+}
+
+fn append_cp_pair(
+    class_name: &str,
+    entries: &mut Vec<Option<CpEntry>>,
+    tag: u8,
+    first: u16,
+    second: u16,
+) -> Result<u16, BrandError> {
+    let mut raw = Vec::with_capacity(4);
+    raw.extend_from_slice(&first.to_be_bytes());
+    raw.extend_from_slice(&second.to_be_bytes());
+    append_cp_entry(class_name, entries, tag, &raw)
+}
+
+fn cp_entry_utf8(entries: &[Option<CpEntry>], index: usize) -> Option<&str> {
+    entries.get(index)?.as_ref()?.utf8.as_deref()
+}
+
+fn cp_entry_class_name(entries: &[Option<CpEntry>], index: usize) -> Option<&str> {
+    let entry = entries.get(index)?.as_ref()?;
+    if entry.tag != 7 {
+        return None;
+    }
+    cp_entry_utf8(entries, entry.u16_at(1) as usize)
+}
+
+fn cp_entry_method_ref(
+    entries: &[Option<CpEntry>],
+    owner: &str,
+    name: &str,
+    desc: &str,
+) -> Option<u16> {
+    for (index, slot) in entries.iter().enumerate().skip(1) {
+        let Some(entry) = slot.as_ref() else {
+            continue;
+        };
+        if entry.tag != 10 {
+            continue;
+        }
+        let class_index = entry.u16_at(1) as usize;
+        let nat_index = entry.u16_at(3) as usize;
+        let Some(nat) = entries.get(nat_index).and_then(Option::as_ref) else {
+            continue;
+        };
+        if nat.tag == 12
+            && cp_entry_class_name(entries, class_index) == Some(owner)
+            && cp_entry_utf8(entries, nat.u16_at(1) as usize) == Some(name)
+            && cp_entry_utf8(entries, nat.u16_at(3) as usize) == Some(desc)
+        {
+            return u16::try_from(index).ok();
+        }
+    }
+    None
+}
+
+fn find_or_append_method_ref(
+    class_name: &str,
+    entries: &mut Vec<Option<CpEntry>>,
+    owner: &str,
+    name: &str,
+    desc: &str,
+) -> Result<u16, BrandError> {
+    if let Some(index) = cp_entry_method_ref(entries, owner, name, desc) {
+        return Ok(index);
+    }
+    let owner_index = append_cp_utf8(class_name, entries, owner)?;
+    let class_index = append_cp_entry(
+        class_name,
+        entries,
+        7,
+        &owner_index.to_be_bytes(),
+    )?;
+    let name_index = append_cp_utf8(class_name, entries, name)?;
+    let desc_index = append_cp_utf8(class_name, entries, desc)?;
+    let nat_index = append_cp_pair(
+        class_name,
+        entries,
+        12,
+        name_index,
+        desc_index,
+    )?;
+    append_cp_pair(class_name, entries, 10, class_index, nat_index)
+}
+
+fn rebuild_class_with_pool(
+    class_name: &str,
+    bytes: &[u8],
+    parsed: &ParsedClass,
+    entries: &[Option<CpEntry>],
+) -> Result<Vec<u8>, BrandError> {
+    if entries.len() > u16::MAX as usize {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool is full".into(),
+        });
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 256);
+    out.extend_from_slice(&bytes[0..4]);
+    out.extend_from_slice(&parsed.minor.to_be_bytes());
+    out.extend_from_slice(&parsed.major.to_be_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+    for slot in entries.iter().skip(1) {
+        if let Some(entry) = slot {
+            out.extend_from_slice(&entry.raw);
+        }
+    }
+    out.extend_from_slice(&bytes[parsed.end..]);
+    Ok(out)
+}
+
+fn patch_local_skin_override(
+    class_name: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some((code_start, code_len)) = method_code_range(bytes, &parsed, "forPlayer") else {
+        return Ok(false);
+    };
+    if code_len != 14 {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: format!("unexpected forPlayer bytecode length {code_len}"),
+        });
+    }
+    let code = bytes[code_start..code_start + code_len].to_vec();
+    // Fixed layout (straight-line, no dead code after areturn):
+    //   aload_0; ldc #17; invokestatic checkNotNullParameter;
+    //   aload_0; invokestatic RemoteSkinBridge.forPlayer; nop; nop; nop; areturn
+    // The JVM type-checking verifier (class file 65+) requires a stack map
+    // frame at the start of every basic block, including unreachable bytes
+    // after an unconditional return.  Keeping the method 14 bytes long but
+    // padding *before* the final areturn avoids dead code entirely, so the
+    // original Code attribute (max_stack=2, max_locals=1, no StackMapTable,
+    // LineNumberTable offset 6, LocalVariableTable length 14) stays valid.
+    let already_fixed = code[0] == 0x2a
+        && code[1] == 0x12
+        && code[3] == 0xb8
+        && code[6] == 0x2a
+        && code[7] == 0xb8
+        && code[10] == 0x00
+        && code[11] == 0x00
+        && code[12] == 0x00
+        && code[13] == 0xb0;
+    if already_fixed {
+        return Ok(false);
+    }
+    let original = code[0] == 0x2a
+        && code[1] == 0x12
+        && code[3] == 0xb8
+        && code[6] == 0xb2
+        && code[9] == 0x2a
+        && code[10] == 0xb6
+        && code[13] == 0xb0;
+    // Older patched jars ended with areturn; nop; nop; nop.  Those trailing
+    // nops are dead code without a stack map frame, so repair them in place.
+    let legacy_broken = code[0] == 0x2a
+        && code[1] == 0x12
+        && code[3] == 0xb8
+        && code[6] == 0x2a
+        && code[7] == 0xb8
+        && code[10] == 0xb0
+        && code[11..14].iter().all(|&byte| byte == 0);
+    if !original && !legacy_broken {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "unexpected forPlayer bytecode".into(),
+        });
+    }
+    let mut entries = parsed.entries.clone();
+    let bridge_index = find_or_append_method_ref(
+        class_name,
+        &mut entries,
+        "org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge",
+        "forPlayer",
+        "(Ljava/util/UUID;)Lorg/polyfrost/polyplus/client/gui/preview/PreviewSkin;",
+    )?;
+    let mut rewritten = Vec::with_capacity(14);
+    rewritten.extend_from_slice(&code[0..6]);
+    rewritten.push(0x2a);
+    rewritten.push(0xb8);
+    rewritten.extend_from_slice(&bridge_index.to_be_bytes());
+    rewritten.extend_from_slice(&[0x00, 0x00, 0x00]);
+    rewritten.push(0xb0);
+    let mut out = bytes.clone();
+    out[code_start..code_start + 14].copy_from_slice(&rewritten);
+    *bytes = rebuild_class_with_pool(class_name, &out, &parsed, &entries)?;
+    Ok(true)
+}
+
+fn patch_player_skin_cache_override(
+    class_name: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some((code_start, code_len)) = method_code_range(bytes, &parsed, "apply") else {
+        return Ok(false);
+    };
+    let owner = class_name.trim_end_matches(".class");
+    let Some(body_ref) = cp_method_ref(
+        &parsed,
+        owner,
+        "bodyId",
+        "(Lnet/minecraft/world/entity/player/PlayerSkin;)Ljava/lang/String;",
+    ) else {
+        return Ok(false);
+    };
+    let Some(stale_ref) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/cosmetics/MojangSkinService",
+        "isStaleLocalSkin",
+        "(Ljava/util/UUID;Ljava/lang/String;)Z",
+    ) else {
+        return Ok(false);
+    };
+    let code = &bytes[code_start..code_start + code_len];
+    let mut found = None;
+    if code.len() >= 10 {
+        for offset in 0..=code.len() - 10 {
+            if code[offset] == 0x2b
+                && code[offset + 1] == 0x2a
+                && code[offset + 2] == 0x2d
+                && code[offset + 3] == 0xb7
+                && u16::from_be_bytes([code[offset + 4], code[offset + 5]]) as usize == body_ref
+                && code[offset + 6] == 0xb8
+                && u16::from_be_bytes([code[offset + 7], code[offset + 8]]) as usize == stale_ref
+                && code[offset + 9] == 0x99
+            {
+                found = Some(offset);
+                break;
+            }
+        }
+    }
+    let Some(offset) = found else {
+        return Ok(false);
+    };
+    let mut out = bytes.clone();
+    out[code_start + offset] = 0x04;
+    for byte in &mut out[code_start + offset + 1..code_start + offset + 9] {
+        *byte = 0x00;
+    }
+    *bytes = out;
+    Ok(true)
+}
+
+fn patch_player_skin_cache_cape(
+    class_name: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some((code_start, code_len)) = method_code_range(bytes, &parsed, "cape") else {
+        return Ok(false);
+    };
+    let Some(resolve_ref) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/cosmetics/capes/CapeCache",
+        "resolve",
+        "(Ljava/util/UUID;Ljava/lang/String;Ljava/lang/String;Lorg/polyfrost/polyplus/client/cosmetics/access/VanillaCapeLookup;)Lorg/polyfrost/polyplus/client/cosmetics/capes/CapeLook;",
+    ) else {
+        return Ok(false);
+    };
+    let code = &bytes[code_start..code_start + code_len];
+    let mut found = None;
+    if code.len() >= 3 {
+        for offset in 0..=code.len() - 3 {
+            if code[offset] == 0xb6
+                && u16::from_be_bytes([code[offset + 1], code[offset + 2]]) as usize == resolve_ref
+            {
+                found = Some(offset);
+                break;
+            }
+        }
+    }
+    let Some(offset) = found else {
+        return Ok(false);
+    };
+    let mut entries = parsed.entries.clone();
+    let bridge_index = find_or_append_method_ref(
+        class_name,
+        &mut entries,
+        "org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge",
+        "resolveCape",
+        "(Lorg/polyfrost/polyplus/client/cosmetics/capes/CapeCache;Ljava/util/UUID;Ljava/lang/String;Ljava/lang/String;Lorg/polyfrost/polyplus/client/cosmetics/access/VanillaCapeLookup;)Lorg/polyfrost/polyplus/client/cosmetics/capes/CapeLook;",
+    )?;
+    let mut out = bytes.clone();
+    out[code_start + offset] = 0xb8;
+    out[code_start + offset + 1..code_start + offset + 3]
+        .copy_from_slice(&bridge_index.to_be_bytes());
+    if entries.len() == parsed.entries.len() {
+        *bytes = out;
+    } else {
+        *bytes = rebuild_class_with_pool(class_name, &out, &parsed, &entries)?;
+    }
+    Ok(true)
+}
+
 fn cp_utf8(parsed: &ParsedClass, index: usize) -> Option<&str> {
     parsed.entries.get(index)?.as_ref()?.utf8.as_deref()
 }
@@ -1380,6 +1811,900 @@ fn method_code_range(
     None
 }
 
+struct MethodCodeAttr {
+    attr_len_pos: usize,
+    max_stack_pos: usize,
+    code_len_pos: usize,
+    code_start: usize,
+    code_len: usize,
+    attr_len: u32,
+}
+
+/// Locate a method's `Code` attribute together with the positions needed to
+/// grow the bytecode array in place.
+fn method_code_attr(
+    bytes: &[u8],
+    parsed: &ParsedClass,
+    method: &str,
+    desc: &str,
+) -> Option<MethodCodeAttr> {
+    let u16_at = |pos: usize| -> Option<u16> {
+        bytes
+            .get(pos..pos.checked_add(2)?)
+            .map(|raw| u16::from_be_bytes([raw[0], raw[1]]))
+    };
+    let u32_at = |pos: usize| -> Option<u32> {
+        bytes
+            .get(pos..pos.checked_add(4)?)
+            .map(|raw| u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]))
+    };
+    let mut pos = parsed.end.checked_add(6)?;
+    let interfaces = u16_at(pos)? as usize;
+    pos = pos
+        .checked_add(2)?
+        .checked_add(interfaces.checked_mul(2)?)?;
+    let fields = u16_at(pos)? as usize;
+    pos = pos.checked_add(2)?;
+    for _ in 0..fields {
+        pos = skip_member(bytes, pos)?;
+    }
+    let methods = u16_at(pos)? as usize;
+    pos = pos.checked_add(2)?;
+    for _ in 0..methods {
+        let name_index = u16_at(pos.checked_add(2)?)? as usize;
+        let desc_index = u16_at(pos.checked_add(4)?)? as usize;
+        let attr_count = u16_at(pos.checked_add(6)?)? as usize;
+        let target = cp_utf8(parsed, name_index) == Some(method)
+            && cp_utf8(parsed, desc_index) == Some(desc);
+        let mut attr_pos = pos.checked_add(8)?;
+        for _ in 0..attr_count {
+            let attr_name_index = u16_at(attr_pos)? as usize;
+            let attr_len_pos = attr_pos.checked_add(2)?;
+            let attr_len = u32_at(attr_len_pos)? as usize;
+            let data = attr_pos.checked_add(6)?;
+            if target && cp_utf8(parsed, attr_name_index) == Some("Code") {
+                let code_len_pos = data.checked_add(4)?;
+                let code_len = u32_at(code_len_pos)? as usize;
+                let code_start = data.checked_add(8)?;
+                if code_start.checked_add(code_len)? > bytes.len() {
+                    return None;
+                }
+                return Some(MethodCodeAttr {
+                    attr_len_pos,
+                    max_stack_pos: data,
+                    code_len_pos,
+                    code_start,
+                    code_len,
+                    attr_len: attr_len as u32,
+                });
+            }
+            attr_pos = data.checked_add(attr_len)?;
+            if attr_pos > bytes.len() {
+                return None;
+            }
+        }
+        pos = attr_pos;
+    }
+    None
+}
+
+fn cp_float_index(parsed: &ParsedClass, value: f32) -> Option<usize> {
+    let mut found = None;
+    for (index, slot) in parsed.entries.iter().enumerate() {
+        let Some(entry) = slot.as_ref() else {
+            continue;
+        };
+        if entry.tag != 4 || entry.raw.len() != 5 {
+            continue;
+        }
+        let bits = u32::from_be_bytes([entry.raw[1], entry.raw[2], entry.raw[3], entry.raw[4]]);
+        if f32::from_bits(bits) == value {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+    }
+    found
+}
+
+fn cp_raw_offset(parsed: &ParsedClass, index: usize) -> Option<usize> {
+    let mut pos = 10usize;
+    for current in 1..parsed.count {
+        let Some(entry) = parsed.entries[current].as_ref() else {
+            // Long and double constants occupy two pool slots; the second
+            // slot has no bytes of its own.
+            continue;
+        };
+        if current == index {
+            return Some(pos);
+        }
+        pos = pos.checked_add(entry.raw.len())?;
+    }
+    None
+}
+
+fn replace_cp_float(bytes: &mut [u8], parsed: &ParsedClass, from: f32, to: f32) -> bool {
+    let Some(index) = cp_float_index(parsed, from) else {
+        return false;
+    };
+    let Some(offset) = cp_raw_offset(parsed, index) else {
+        return false;
+    };
+    if offset + 5 > bytes.len() {
+        return false;
+    }
+    bytes[offset + 1..offset + 5].copy_from_slice(&to.to_bits().to_be_bytes());
+    true
+}
+
+fn cp_class_index(parsed: &ParsedClass, name: &str) -> Option<usize> {
+    for (index, slot) in parsed.entries.iter().enumerate() {
+        let Some(entry) = slot.as_ref() else {
+            continue;
+        };
+        if entry.tag == 7 && cp_class_name(parsed, index) == Some(name) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn utf8_constant(text: &str) -> Vec<u8> {
+    debug_assert!(text.len() <= u16::MAX as usize);
+    let mut out = vec![1];
+    out.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+fn append_cp_entries(
+    class_name: &str,
+    bytes: &[u8],
+    extra: &[Vec<u8>],
+) -> Result<Vec<u8>, BrandError> {
+    if extra.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    let parsed = parse_class(class_name, bytes)?;
+    let new_count = parsed.count + extra.len();
+    if new_count > u16::MAX as usize {
+        return Err(BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool is full".into(),
+        });
+    }
+    let mut out = Vec::with_capacity(bytes.len() + extra.iter().map(Vec::len).sum::<usize>());
+    out.extend_from_slice(&bytes[0..8]);
+    out.extend_from_slice(&(new_count as u16).to_be_bytes());
+    out.extend_from_slice(&bytes[10..parsed.end]);
+    for entry in extra {
+        out.extend_from_slice(entry);
+    }
+    out.extend_from_slice(&bytes[parsed.end..]);
+    Ok(out)
+}
+
+fn append_method_ref(
+    class_name: &str,
+    bytes: &[u8],
+    owner: &str,
+    class_index: Option<usize>,
+    name: &str,
+    desc: &str,
+) -> Result<(Vec<u8>, u16), BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let mut next = u16::try_from(parsed.count).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool is full".into(),
+    })?;
+    let mut alloc = || -> Result<u16, BrandError> {
+        let index = next;
+        next = next.checked_add(1).ok_or_else(|| BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool is full".into(),
+        })?;
+        Ok(index)
+    };
+    let mut extra: Vec<Vec<u8>> = Vec::new();
+    let class_index = match class_index {
+        Some(index) => u16::try_from(index).map_err(|_| BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool index is out of range".into(),
+        })?,
+        None => {
+            let owner_utf8 = alloc()?;
+            extra.push(utf8_constant(owner));
+            let class_idx = alloc()?;
+            let mut class = vec![7];
+            class.extend_from_slice(&owner_utf8.to_be_bytes());
+            extra.push(class);
+            class_idx
+        }
+    };
+    let name_index = alloc()?;
+    extra.push(utf8_constant(name));
+    let desc_index = alloc()?;
+    extra.push(utf8_constant(desc));
+    let nat_index = alloc()?;
+    let mut nat = vec![12];
+    nat.extend_from_slice(&name_index.to_be_bytes());
+    nat.extend_from_slice(&desc_index.to_be_bytes());
+    extra.push(nat);
+    let method_index = alloc()?;
+    let mut method = vec![10];
+    method.extend_from_slice(&class_index.to_be_bytes());
+    method.extend_from_slice(&nat_index.to_be_bytes());
+    extra.push(method);
+    let out = append_cp_entries(class_name, bytes, &extra)?;
+    Ok((out, method_index))
+}
+
+/// Hide the old "Z" mark in the in-game watermark: draw the icon at the same
+/// height as the wordmark (11dp) and make the coloured shadow copy zero-sized
+/// so the PNG icon is not drawn twice.
+fn patch_client_watermark(class_name: &str, bytes: &mut Vec<u8>) -> Result<bool, BrandError> {
+    let mut changed = false;
+    let parsed = parse_class(class_name, bytes)?;
+    changed |= replace_cp_float(bytes, &parsed, 114.05263, 108.05263);
+    changed |= replace_cp_float(bytes, &parsed, 17.0, 11.0);
+
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(copy) = cp_method_ref(
+        &parsed,
+        "androidx/compose/ui/graphics/Color",
+        "copy-wmQWz5c$default",
+        "(JFFFFILjava/lang/Object;)J",
+    ) else {
+        return Ok(changed);
+    };
+    let Some((start, len)) = method_code_range(bytes, &parsed, "Content") else {
+        return Ok(changed);
+    };
+    let copy = u16::try_from(copy).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let pattern = [0xb8, (copy >> 8) as u8, copy as u8, 0x17, 0x05];
+    let code = &bytes[start..start + len];
+    let mut hits = Vec::new();
+    if code.len() >= pattern.len() {
+        for offset in 0..=code.len() - pattern.len() {
+            if code[offset..offset + pattern.len()] == pattern {
+                hits.push(offset);
+            }
+        }
+    }
+    if hits.len() == 1 {
+        // fload 5 (unit) -> fconst_0; nop: the shadow copy collapses to 0x0.
+        let at = start + hits[0] + 3;
+        bytes[at] = 0x0b;
+        bytes[at + 1] = 0x00;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// On the onboarding watermark page the icon was 28dp beside an 18dp wordmark;
+/// use 18dp so the square app icon matches the text height.
+fn patch_onboarding_logo(class_name: &str, bytes: &mut Vec<u8>) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(wide) = cp_float_index(&parsed, 28.0) else {
+        return Ok(false);
+    };
+    let Some(text_height) = cp_float_index(&parsed, 18.0) else {
+        return Ok(false);
+    };
+    let Some((start, len)) = method_code_range(bytes, &parsed, "WatermarkPage") else {
+        return Ok(false);
+    };
+    let wide = u16::try_from(wide).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let text_height = u16::try_from(text_height).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let pattern = [0x13, (wide >> 8) as u8, wide as u8];
+    let code = &bytes[start..start + len];
+    let mut hits = Vec::new();
+    if code.len() >= pattern.len() {
+        for offset in 0..=code.len() - pattern.len() {
+            if code[offset..offset + pattern.len()] == pattern {
+                hits.push(offset);
+            }
+        }
+    }
+    if hits.len() == 1 {
+        let at = start + hits[0];
+        bytes[at + 1..at + 3].copy_from_slice(&text_height.to_be_bytes());
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// The lobby footer icon is normally resolved by `LobbyIcon` (which appends
+/// `.svg`); call `ThemedIcon` with the raster footer PNG path instead so the
+/// app icon keeps its full colour and rounded corners.
+fn patch_lobby_footer_logo(class_name: &str, bytes: &mut Vec<u8>) -> Result<bool, BrandError> {
+    const DESC: &str = "(Ljava/lang/String;JFLandroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V";
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(old_ref) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/gui/lobbyshell/LobbyKitKt",
+        "LobbyIcon-BazWgJc",
+        DESC,
+    ) else {
+        return Ok(false);
+    };
+    let (new_ref, out) = match cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/gui/PolyPlusShapesKt",
+        "ThemedIcon-BazWgJc",
+        DESC,
+    ) {
+        Some(index) => (index, bytes.clone()),
+        None => {
+            let owner = "org/polyfrost/polyplus/client/gui/PolyPlusShapesKt";
+            let (out, index) = append_method_ref(
+                class_name,
+                bytes,
+                owner,
+                cp_class_index(&parsed, owner),
+                "ThemedIcon-BazWgJc",
+                DESC,
+            )?;
+            (index as usize, out)
+        }
+    };
+    let parsed = parse_class(class_name, &out)?;
+    let Some((start, len)) = method_code_range(&out, &parsed, "Footer") else {
+        return Ok(false);
+    };
+    let old_ref = u16::try_from(old_ref).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let new_ref = u16::try_from(new_ref).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    if len < 590 {
+        return Ok(false);
+    }
+    let at = start + 587;
+    if out[at] != 0xb8 {
+        return Ok(false);
+    }
+    let operand = u16::from_be_bytes([out[at + 1], out[at + 2]]);
+    if operand == new_ref {
+        return Ok(false);
+    }
+    if operand != old_ref {
+        return Ok(false);
+    }
+    let mut out = out;
+    out[at + 1..at + 3].copy_from_slice(&new_ref.to_be_bytes());
+    *bytes = out;
+    Ok(true)
+}
+
+/// The header wordmark passed the `"logo"` key to `LobbyIcon`, which
+/// appends `.svg` and tints the result.  The raster app icon used for
+/// Zuchito is full colour, so point the String literal at the PNG path and
+/// call `ThemedIcon` directly (matching the footer fix).
+fn patch_wordmark_logo(class_name: &str, bytes: &mut Vec<u8>) -> Result<bool, BrandError> {
+    const DESC: &str =
+        "(Ljava/lang/String;JFLandroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V";
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(old_ref) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/gui/lobbyshell/LobbyKitKt",
+        "LobbyIcon-BazWgJc",
+        DESC,
+    ) else {
+        return Ok(false);
+    };
+    let Some(logo_string) = (1..parsed.count).find(|&index| {
+        let Some(entry) = parsed.entries[index].as_ref() else {
+            return false;
+        };
+        entry.tag == 8 && cp_utf8(&parsed, entry.u16_at(1) as usize) == Some("logo")
+    }) else {
+        return Ok(false);
+    };
+    let Some((start, len)) = method_code_range(bytes, &parsed, "Wordmark") else {
+        return Ok(false);
+    };
+    let old_ref = u16::try_from(old_ref).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    if logo_string > u8::MAX as usize || len < 1004 {
+        return Ok(false);
+    }
+    // 977: ldc #237 ("logo"); 1001: invokestatic LobbyIcon-BazWgJc.
+    if bytes[start + 977] != 0x12
+        || bytes[start + 978] != logo_string as u8
+        || bytes[start + 1001] != 0xb8
+        || u16::from_be_bytes([bytes[start + 1002], bytes[start + 1003]]) != old_ref
+    {
+        return Ok(false);
+    }
+
+    let (new_ref, with_ref) = match cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/gui/PolyPlusShapesKt",
+        "ThemedIcon-BazWgJc",
+        DESC,
+    ) {
+        Some(index) => (index, bytes.clone()),
+        None => {
+            let owner = "org/polyfrost/polyplus/client/gui/PolyPlusShapesKt";
+            let (out, index) = append_method_ref(
+                class_name,
+                bytes,
+                owner,
+                cp_class_index(&parsed, owner),
+                "ThemedIcon-BazWgJc",
+                DESC,
+            )?;
+            (index as usize, out)
+        }
+    };
+    let parsed = parse_class(class_name, &with_ref)?;
+    let png_utf8 = u16::try_from(parsed.count).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool is full".into(),
+    })?;
+    let mut out = append_cp_entries(
+        class_name,
+        &with_ref,
+        &[utf8_constant(MAIN_MENU_LOGO_PNG)],
+    )?;
+    let parsed = parse_class(class_name, &out)?;
+    let Some(string_offset) = cp_raw_offset(&parsed, logo_string) else {
+        return Ok(false);
+    };
+    if string_offset + 3 > out.len() || out[string_offset] != 8 {
+        return Ok(false);
+    }
+    out[string_offset + 1..string_offset + 3].copy_from_slice(&png_utf8.to_be_bytes());
+    let Some((start, len)) = method_code_range(&out, &parsed, "Wordmark") else {
+        return Ok(false);
+    };
+    let new_ref = u16::try_from(new_ref).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    if len < 1004
+        || out[start + 1001] != 0xb8
+        || u16::from_be_bytes([out[start + 1002], out[start + 1003]]) != old_ref
+    {
+        return Ok(false);
+    }
+    out[start + 1002..start + 1004].copy_from_slice(&new_ref.to_be_bytes());
+    *bytes = out;
+    Ok(true)
+}
+
+/// Disable PolyPlus' rotating events (including the Advent Calendar).  The
+/// event pill, dock tile, 3D Advent board/winter prop, background click
+/// targets and Events page are all driven by `EventsRepository.running`.
+/// Its bytecode starts with `if (enabled) events.filter { ... } else emptyList()`;
+/// replacing `aload_0; invokevirtual getEnabled` with `iconst_0; nop x3`
+/// leaves every offset, branch and stack-map frame untouched while always
+/// taking the existing `emptyList()` branch.
+fn patch_events_repository_disable_events(
+    class_name: &str,
+    bytes: &mut [u8],
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(get_enabled) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/events/EventsRepository",
+        "getEnabled",
+        "()Z",
+    )
+    .and_then(|index| u16::try_from(index).ok())
+    else {
+        return Ok(false);
+    };
+    let Some(layout) = method_code_attr(
+        bytes,
+        &parsed,
+        "running",
+        "(Ljava/time/Instant;)Ljava/util/List;",
+    ) else {
+        return Ok(false);
+    };
+    let code = &mut bytes[layout.code_start..layout.code_start + layout.code_len];
+    if code.len() < 16 {
+        return Ok(false);
+    }
+    let patched_prefix = [0x03, 0x00, 0x00, 0x00];
+    if code[11..15] == patched_prefix && code[15] == 0x99 {
+        return Ok(false);
+    }
+    if code[11] == 0x2a
+        && code[12] == 0xb6
+        && u16::from_be_bytes([code[13], code[14]]) == get_enabled
+        && code[15] == 0x99
+    {
+        code[11..15].copy_from_slice(&patched_prefix);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Skip the "Link Discord" button in the event requirement row.  The row only
+/// reaches this branch when the requirement is a linked account; replacing the
+/// `getType()` call with `pop; aconst_null` makes the following
+/// `if_acmpne` always jump over the button block with a balanced stack.
+fn patch_events_page_requirement_row(
+    class_name: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(get_type) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/network/http/responses/RequirementProgress",
+        "getType",
+        "()Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;",
+    ) else {
+        return Ok(false);
+    };
+    let Some((start, len)) = method_code_range(bytes, &parsed, "RequirementRow") else {
+        return Ok(false);
+    };
+    let get_type = u16::try_from(get_type).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    if len < 1375 {
+        return Ok(false);
+    }
+    let at = start + 1366;
+    if bytes[at] != 0xb6
+        || u16::from_be_bytes([bytes[at + 1], bytes[at + 2]]) != get_type
+        || bytes[at + 3] != 0xb2
+        || bytes[at + 6] != 0xa6
+    {
+        return Ok(false);
+    }
+    bytes[at..at + 3].copy_from_slice(&[0x57, 0x01, 0x00]);
+    Ok(true)
+}
+
+/// Treat a linked-account requirement as met so event doors no longer depend
+/// on Discord.  `Objects.equals(type, LinkedAccount) | met` is branch-free and
+/// keeps the method's stack map valid.
+fn patch_requirement_get_met(
+    class_name: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(layout) = method_code_attr(bytes, &parsed, "getMet", "()Z") else {
+        return Ok(false);
+    };
+    let original = &bytes[layout.code_start..layout.code_start + layout.code_len];
+    if original.len() != 5 || original[0] != 0x2a || original[1] != 0xb4 || original[4] != 0xac {
+        return Ok(false);
+    }
+    let met_field = u16::from_be_bytes([original[2], original[3]]);
+    let Some(progress_class) = cp_class_index(
+        &parsed,
+        "org/polyfrost/polyplus/client/network/http/responses/RequirementProgress",
+    ) else {
+        return Ok(false);
+    };
+    let Some(type_class) = cp_class_index(
+        &parsed,
+        "org/polyfrost/polyplus/client/network/http/responses/RequirementType",
+    ) else {
+        return Ok(false);
+    };
+    let progress_class = u16::try_from(progress_class).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let type_class = u16::try_from(type_class).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+
+    let base = parsed.count;
+    let mut extra: Vec<Vec<u8>> = Vec::new();
+    let mut next = base;
+    let mut push = |entry: Vec<u8>, next: &mut usize| -> Result<u16, BrandError> {
+        let index = u16::try_from(*next).map_err(|_| BrandError::Class {
+            class: class_name.to_owned(),
+            reason: "constant pool is full".into(),
+        })?;
+        *next += 1;
+        extra.push(entry);
+        Ok(index)
+    };
+    let objects_utf8 = push(utf8_constant("java/util/Objects"), &mut next)?;
+    let mut objects_class = vec![7];
+    objects_class.extend_from_slice(&objects_utf8.to_be_bytes());
+    let objects_class = push(objects_class, &mut next)?;
+    let equals_utf8 = push(utf8_constant("equals"), &mut next)?;
+    let equals_desc = push(
+        utf8_constant("(Ljava/lang/Object;Ljava/lang/Object;)Z"),
+        &mut next,
+    )?;
+    let mut equals_nat = vec![12];
+    equals_nat.extend_from_slice(&equals_utf8.to_be_bytes());
+    equals_nat.extend_from_slice(&equals_desc.to_be_bytes());
+    let equals_nat = push(equals_nat, &mut next)?;
+    let mut equals_ref = vec![10];
+    equals_ref.extend_from_slice(&objects_class.to_be_bytes());
+    equals_ref.extend_from_slice(&equals_nat.to_be_bytes());
+    let equals_ref = push(equals_ref, &mut next)?;
+
+    let linked_utf8 = push(utf8_constant("LinkedAccount"), &mut next)?;
+    let type_desc = push(
+        utf8_constant(
+            "Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;",
+        ),
+        &mut next,
+    )?;
+    let mut linked_nat = vec![12];
+    linked_nat.extend_from_slice(&linked_utf8.to_be_bytes());
+    linked_nat.extend_from_slice(&type_desc.to_be_bytes());
+    let linked_nat = push(linked_nat, &mut next)?;
+    let mut linked_ref = vec![9];
+    linked_ref.extend_from_slice(&type_class.to_be_bytes());
+    linked_ref.extend_from_slice(&linked_nat.to_be_bytes());
+    let linked_ref = push(linked_ref, &mut next)?;
+
+    let get_type_utf8 = push(utf8_constant("getType"), &mut next)?;
+    let get_type_desc = push(
+        utf8_constant("()Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;"),
+        &mut next,
+    )?;
+    let mut get_type_nat = vec![12];
+    get_type_nat.extend_from_slice(&get_type_utf8.to_be_bytes());
+    get_type_nat.extend_from_slice(&get_type_desc.to_be_bytes());
+    let get_type_nat = push(get_type_nat, &mut next)?;
+    let mut get_type_ref = vec![10];
+    get_type_ref.extend_from_slice(&progress_class.to_be_bytes());
+    get_type_ref.extend_from_slice(&get_type_nat.to_be_bytes());
+    let get_type_ref = push(get_type_ref, &mut next)?;
+    drop(push);
+
+    let with_pool = append_cp_entries(class_name, bytes, &extra)?;
+    let parsed = parse_class(class_name, &with_pool)?;
+    let Some(layout) = method_code_attr(&with_pool, &parsed, "getMet", "()Z") else {
+        return Ok(false);
+    };
+    if layout.code_len != 5 {
+        return Ok(false);
+    }
+    let mut code = Vec::with_capacity(16);
+    code.push(0x2a);
+    code.push(0xb6);
+    code.extend_from_slice(&get_type_ref.to_be_bytes());
+    code.push(0xb2);
+    code.extend_from_slice(&linked_ref.to_be_bytes());
+    code.push(0xb8);
+    code.extend_from_slice(&equals_ref.to_be_bytes());
+    code.push(0x2a);
+    code.push(0xb4);
+    code.extend_from_slice(&met_field.to_be_bytes());
+    code.push(0x80);
+    code.push(0xac);
+
+    let new_code_len = code.len();
+    let delta = new_code_len - layout.code_len;
+    let mut out = Vec::with_capacity(with_pool.len() + delta);
+    out.extend_from_slice(&with_pool[..layout.code_start]);
+    out.extend_from_slice(&code);
+    out.extend_from_slice(&with_pool[layout.code_start + layout.code_len..]);
+    out[layout.code_len_pos..layout.code_len_pos + 4]
+        .copy_from_slice(&(new_code_len as u32).to_be_bytes());
+    out[layout.attr_len_pos..layout.attr_len_pos + 4]
+        .copy_from_slice(&(layout.attr_len + delta as u32).to_be_bytes());
+    let max_stack = u16::from_be_bytes([
+        out[layout.max_stack_pos],
+        out[layout.max_stack_pos + 1],
+    ])
+    .max(2);
+    out[layout.max_stack_pos..layout.max_stack_pos + 2]
+        .copy_from_slice(&max_stack.to_be_bytes());
+    *bytes = out;
+    grow_full_method_local_variables(
+        class_name,
+        bytes,
+        "getMet",
+        "()Z",
+        layout.code_len,
+        new_code_len,
+    )?;
+    Ok(true)
+}
+
+/// Java 25 rejects a class whose `LocalVariableTable` entry claims a range
+/// longer than the method's bytecode.  When bytecode is grown in place, extend
+/// entries that covered the whole original method (start_pc 0) so the verifier
+/// accepts the class.
+fn grow_full_method_local_variables(
+    class_name: &str,
+    bytes: &mut [u8],
+    method: &str,
+    desc: &str,
+    old_code_len: usize,
+    new_code_len: usize,
+) -> Result<bool, BrandError> {
+    let bad = || BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "malformed Code attribute".into(),
+    };
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(layout) = method_code_attr(bytes, &parsed, method, desc) else {
+        return Ok(false);
+    };
+    if layout.code_len != new_code_len {
+        return Ok(false);
+    }
+    let new_len = u16::try_from(new_code_len).map_err(|_| bad())?;
+    let mut pos = layout
+        .code_start
+        .checked_add(layout.code_len)
+        .ok_or_else(bad)?;
+    let exception_count = read_u16(bytes, pos).ok_or_else(bad)? as usize;
+    pos = pos
+        .checked_add(2)
+        .and_then(|pos| pos.checked_add(exception_count.checked_mul(8)?))
+        .ok_or_else(bad)?;
+    let attr_count = read_u16(bytes, pos).ok_or_else(bad)? as usize;
+    pos = pos.checked_add(2).ok_or_else(bad)?;
+    let mut changed = false;
+    for _ in 0..attr_count {
+        let name_index = read_u16(bytes, pos).ok_or_else(bad)? as usize;
+        let len = read_u32(bytes, pos.checked_add(2).ok_or_else(bad)?).ok_or_else(bad)? as usize;
+        let info = pos.checked_add(6).ok_or_else(bad)?;
+        let end = info.checked_add(len).ok_or_else(bad)?;
+        if end > bytes.len() {
+            return Err(bad());
+        }
+        if matches!(
+            cp_utf8(&parsed, name_index),
+            Some("LocalVariableTable" | "LocalVariableTypeTable")
+        ) {
+            let entry_count = read_u16(bytes, info).ok_or_else(bad)? as usize;
+            let mut entry = info.checked_add(2).ok_or_else(bad)?;
+            for _ in 0..entry_count {
+                if entry.checked_add(10).ok_or_else(bad)? > end {
+                    break;
+                }
+                let start_pc = read_u16(bytes, entry).ok_or_else(bad)?;
+                let length =
+                    read_u16(bytes, entry.checked_add(2).ok_or_else(bad)?).ok_or_else(bad)?;
+                if start_pc == 0 && length as usize == old_code_len {
+                    bytes[entry + 2..entry + 4].copy_from_slice(&new_len.to_be_bytes());
+                    changed = true;
+                }
+                entry += 10;
+            }
+        }
+        pos = end;
+    }
+    Ok(changed)
+}
+
+fn read_u16(bytes: &[u8], pos: usize) -> Option<u16> {
+    bytes
+        .get(pos..pos.checked_add(2)?)
+        .map(|raw| u16::from_be_bytes([raw[0], raw[1]]))
+}
+
+fn read_u32(bytes: &[u8], pos: usize) -> Option<u32> {
+    bytes
+        .get(pos..pos.checked_add(4)?)
+        .map(|raw| u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]))
+}
+
+/// Remove the Discord account-linking row from the account switcher.  Offline
+/// accounts got a locked "Discord linking needs a Microsoft account" row and
+/// Microsoft accounts got the link/unlink controls; both are skipped.
+fn patch_account_switcher_discord_link(
+    class_name: &str,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let Some(discord_row) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/gui/AccountSwitcherKt",
+        "DiscordRow",
+        "(Landroidx/compose/runtime/Composer;I)V",
+    ) else {
+        return Ok(false);
+    };
+    let Some(microsoft) = cp_method_ref(
+        &parsed,
+        "org/polyfrost/polyplus/client/launcher/OneLauncherAccounts$Account",
+        "getMicrosoft",
+        "()Z",
+    ) else {
+        return Ok(false);
+    };
+    let Some(layout) = method_code_attr(
+        bytes,
+        &parsed,
+        "ConnectedRows",
+        "(Lorg/polyfrost/polyplus/client/gui/AccountsPanelState;Landroidx/compose/runtime/Composer;I)V",
+    ) else {
+        return Ok(false);
+    };
+    if layout.code_len <= 600 {
+        return Ok(false);
+    }
+    let discord_row = u16::try_from(discord_row).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let microsoft = u16::try_from(microsoft).map_err(|_| BrandError::Class {
+        class: class_name.to_owned(),
+        reason: "constant pool index is out of range".into(),
+    })?;
+    let mut changed = false;
+    let code = &mut bytes[layout.code_start..layout.code_start + layout.code_len];
+    // 493: aload 5; invokevirtual Account.getMicrosoft()Z; 498: ifne 581.
+    // Replace only the getter with iconst_1 + nops so ifne still pops the
+    // int it expects and always jumps to 581.  Swapping ifne for goto left
+    // an extra int on the stack and failed bytecode verification at runtime.
+    if code[493..498] == [0x19, 0x05, 0xb6, (microsoft >> 8) as u8, microsoft as u8]
+        && code[498..501] == [0x9a, 0x00, 0x53]
+    {
+        code[493..498].copy_from_slice(&[0x04, 0x00, 0x00, 0x00, 0x00]);
+        changed = true;
+    }
+    // 596: aload_1; iconst_0; invokestatic DiscordRow -> pop; pop; nop.
+    // (The call had a void result and consumed composer + flags.)
+    if code[596] == 0x2b
+        && code[597] == 0x03
+        && code[598] == 0xb8
+        && code[599] == (discord_row >> 8) as u8
+        && code[600] == discord_row as u8
+    {
+        code[598..601].copy_from_slice(&[0x57, 0x57, 0x00]);
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// OneConfig's HUD island tints its brand mark with a solid colour, which
+/// would flatten the embedded PNG logo to a silhouette.  Drop the colour
+/// filter on the brand mark and the launcher mark's foreground copy; the
+/// blurred shadow keeps its tint.
+fn patch_hud_island_brand_marks(
+    class_name: &str,
+    bytes: &mut [u8],
+) -> Result<bool, BrandError> {
+    let parsed = parse_class(class_name, bytes)?;
+    let mut changed = false;
+    if let Some((start, len)) = method_code_range(bytes, &parsed, "BrandMark--orJrPs") {
+        let at = start + 236;
+        if len > 237 && bytes[at] == 0x19 && bytes[at + 1] == 0x07 {
+            bytes[at] = 0x01;
+            bytes[at + 1] = 0x00;
+            changed = true;
+        }
+    }
+    if let Some((start, len)) = method_code_range(bytes, &parsed, "LauncherMark") {
+        let at = start + 650;
+        if len > 651 && bytes[at] == 0x19 && bytes[at + 1] == 0x22 {
+            bytes[at] = 0x01;
+            bytes[at + 1] = 0x00;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// `MainLogo` draws the logo twice: a copy offset 3dp down (meant as a tinted
 /// drop shadow), then the main copy.  The original SVG picked up the shadow's
 /// translucent colour, but the raster PNG used for the Zuchito app icon is
@@ -1485,10 +2810,33 @@ pub(crate) fn transform_string_literal(class_name: &str, text: &str) -> Option<S
         // invite in the system browser instead of Polyfrost's server.
         return Some(ZUCHITO_DISCORD_URL.to_owned());
     }
-    if class_name == MAIN_MENU_SCREEN_CLASS && text == MAIN_MENU_LOGO_SVG {
-        // Main menu logo uses a full-colour raster PNG (untinted, clipped to a
-        // slightly rounded app-icon shape) beside the ZUCHITO CLIENT title.
+    if matches!(
+        class_name,
+        MAIN_MENU_SCREEN_CLASS | CLIENT_WATERMARK_CLASS | ONBOARDING_CLASS | LOBBY_CHROME_CLASS
+    ) && text == MAIN_MENU_LOGO_SVG
+    {
+        // Logos use a full-colour raster PNG (untinted, clipped to a slightly
+        // rounded app-icon shape) instead of the old OneClient "Z" mark.
         return Some(MAIN_MENU_LOGO_PNG.to_owned());
+    }
+    if class_name == LOBBY_CHROME_CLASS && text == FOOTER_LOGO_NAME {
+        // The footer mark is drawn through ThemedIcon, which resolves the path
+        // as-is (no extension is appended), so point it at the raster PNG.
+        return Some(FOOTER_LOGO_PNG.to_owned());
+    }
+    if class_name == EVENT_TEXT_CLASS {
+        // The December event door used to require linking a Discord account.
+        // The link button is removed separately; show a neutral task hint and
+        // mark the requirement as satisfied by the patched getMet().
+        if text == "Link your \u{1} account" {
+            return Some(REBRANDED_DISCORD_REQUIREMENT.to_owned());
+        }
+        if text == "Linked" {
+            return Some(REQUIREMENT_MET.to_owned());
+        }
+        if text == "Not linked" {
+            return Some(REQUIREMENT_NOT_MET.to_owned());
+        }
     }
     if class_name == "org/polyfrost/polyplus/mixin/client/MixinClientBrandRetriever.class" {
         if text.contains("oneclient (") {
@@ -1743,7 +3091,7 @@ mod tests {
                 .is_none(),
             "second pass is a no-op"
         );
-        let other = "org/polyfrost/polyplus/client/gui/PolyPlusOnboardingScreenKt.class";
+        let other = "org/polyfrost/polyplus/client/gui/OtherScreenKt.class";
         assert!(patch_class(other, &original).unwrap().is_none());
     }
 
@@ -1876,6 +3224,30 @@ mod tests {
             .expect("logo.png is embedded");
         assert_eq!(logo.as_slice(), include_bytes!("../assets/brand/mainmenu/logo.png"));
         assert_eq!(&logo[..8], b"\x89PNG\r\n\x1a\n");
+        let footer = brand_entry_bytes(FOOTER_LOGO_PNG, b"not-a-png")
+            .unwrap()
+            .expect("footer-logo.png is embedded");
+        assert_eq!(footer.as_slice(), include_bytes!("../assets/brand/mainmenu/footer-logo.png"));
+        assert_eq!(&footer[..8], b"\x89PNG\r\n\x1a\n");
+        let footer_ref = brand_entry_bytes(LOBBY_CHROME_CLASS, &class(FOOTER_LOGO_NAME))
+            .unwrap()
+            .expect("lobby footer uses the raster footer logo");
+        let parsed = parse_class(LOBBY_CHROME_CLASS, &footer_ref).unwrap();
+        assert_eq!(
+            parsed.entries[3].as_ref().unwrap().utf8.as_deref(),
+            Some(FOOTER_LOGO_PNG)
+        );
+        let event_text = brand_entry_bytes(
+            EVENT_TEXT_CLASS,
+            &class("Link your \u{1} account"),
+        )
+        .unwrap()
+        .expect("event requirement copy is rebranded");
+        let parsed = parse_class(EVENT_TEXT_CLASS, &event_text).unwrap();
+        assert_eq!(
+            parsed.entries[3].as_ref().unwrap().utf8.as_deref(),
+            Some(REBRANDED_DISCORD_REQUIREMENT)
+        );
         assert!(brand_entry_bytes("org/polyfrost/other/Other.class", &class(POLYPLUS_DISCORD_URL)).unwrap().is_none());
     }
 
@@ -1963,6 +3335,498 @@ mod tests {
             Some("Frosted panels, the ZuchitoConfig look")
         );
         assert_eq!(transform_string_literal(class, "OneConfigUIScreen"), None);
+    }
+
+    fn cp_fieldref(class: u16, nat: u16) -> Vec<u8> {
+        let mut out = vec![9];
+        out.extend_from_slice(&class.to_be_bytes());
+        out.extend_from_slice(&nat.to_be_bytes());
+        out
+    }
+
+    fn class_with_single_method(
+        pool: &[Vec<u8>],
+        this_class: u16,
+        name_index: u16,
+        desc_index: u16,
+        code_name_index: u16,
+        max_stack: u16,
+        code: &[u8],
+    ) -> Vec<u8> {
+        let mut body = vec![0, 0x21];
+        body.extend_from_slice(&this_class.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&name_index.to_be_bytes());
+        body.extend_from_slice(&desc_index.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&code_name_index.to_be_bytes());
+        let attr_len = (2 + 2 + 4 + code.len() + 2 + 2) as u32;
+        body.extend_from_slice(&attr_len.to_be_bytes());
+        body.extend_from_slice(&max_stack.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&(code.len() as u32).to_be_bytes());
+        body.extend_from_slice(code);
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        class_file(pool, &body)
+    }
+
+    #[test]
+    fn discord_link_requirement_copy_is_replaced() {
+        assert_eq!(
+            transform_string_literal(EVENT_TEXT_CLASS, "Link your \u{1} account").as_deref(),
+            Some(REBRANDED_DISCORD_REQUIREMENT)
+        );
+        assert_eq!(
+            transform_string_literal(EVENT_TEXT_CLASS, "Not linked").as_deref(),
+            Some(REQUIREMENT_NOT_MET)
+        );
+        assert_eq!(
+            transform_string_literal(EVENT_TEXT_CLASS, "Linked").as_deref(),
+            Some(REQUIREMENT_MET)
+        );
+        assert_eq!(
+            transform_string_literal("org/polyfrost/polyplus/client/Other.class", "Linked"),
+            None
+        );
+    }
+
+    #[test]
+    fn linked_account_requirement_is_treated_as_met() {
+        let pool = vec![
+            utf8_entry("getMet"),                                              // 1
+            utf8_entry("Code"),                                                // 2
+            utf8_entry("()Z"),                                                 // 3
+            utf8_entry("met"),                                                 // 4
+            utf8_entry("Z"),                                                   // 5
+            utf8_entry("org/polyfrost/polyplus/client/network/http/responses/RequirementProgress"), // 6
+            cp_class(6),                                                       // 7
+            utf8_entry("org/polyfrost/polyplus/client/network/http/responses/RequirementType"), // 8
+            cp_class(8),                                                       // 9
+            utf8_entry("Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;"), // 10
+            utf8_entry("java/util/Objects"),                                   // 11
+            cp_class(11),                                                      // 12
+            utf8_entry("equals"),                                              // 13
+            utf8_entry("(Ljava/lang/Object;Ljava/lang/Object;)Z"),             // 14
+            utf8_entry("LinkedAccount"),                                       // 15
+            utf8_entry("getType"),                                             // 16
+            utf8_entry("()Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;"), // 17
+            cp_nat(4, 5),                                                      // 18
+            cp_fieldref(7, 18),                                                // 19
+        ];
+        let code = vec![0x2a, 0xb4, 0x00, 19, 0xac];
+        let original = class_with_single_method(&pool, 7, 1, 3, 2, 1, &code);
+        let patched = patch_class(REQUIREMENT_PROGRESS_CLASS, &original)
+            .unwrap()
+            .expect("getMet should be patched");
+        let parsed = parse_class(REQUIREMENT_PROGRESS_CLASS, &patched).unwrap();
+        let layout = method_code_attr(&patched, &parsed, "getMet", "()Z").unwrap();
+        assert_eq!(layout.code_len, 16);
+        let out = &patched[layout.code_start..layout.code_start + layout.code_len];
+        assert_eq!(out[0], 0x2a);
+        assert_eq!(out[1], 0xb6);
+        assert_eq!(out[7], 0xb8);
+        assert_eq!(out[10], 0x2a);
+        assert_eq!(out[11], 0xb4);
+        assert_eq!(out[14], 0x80);
+        assert_eq!(out[15], 0xac);
+        assert_eq!(
+            patch_class(REQUIREMENT_PROGRESS_CLASS, &patched).unwrap(),
+            None,
+            "second pass is a no-op"
+        );
+    }
+
+    fn class_with_single_method_lvt(
+        pool: &[Vec<u8>],
+        this_class: u16,
+        name_index: u16,
+        desc_index: u16,
+        code_name_index: u16,
+        max_stack: u16,
+        code: &[u8],
+        lvt_name_index: u16,
+        lvt_entries: &[(u16, u16, u16, u16, u16)],
+    ) -> Vec<u8> {
+        let mut lvt = Vec::new();
+        lvt.extend_from_slice(&(lvt_entries.len() as u16).to_be_bytes());
+        for (start_pc, length, name, desc, slot) in lvt_entries {
+            lvt.extend_from_slice(&start_pc.to_be_bytes());
+            lvt.extend_from_slice(&length.to_be_bytes());
+            lvt.extend_from_slice(&name.to_be_bytes());
+            lvt.extend_from_slice(&desc.to_be_bytes());
+            lvt.extend_from_slice(&slot.to_be_bytes());
+        }
+        let mut body = vec![0, 0x21];
+        body.extend_from_slice(&this_class.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&name_index.to_be_bytes());
+        body.extend_from_slice(&desc_index.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&code_name_index.to_be_bytes());
+        let attr_len =
+            (2 + 2 + 4 + code.len() + 2 + 2 + 2 + 4 + lvt.len()) as u32;
+        body.extend_from_slice(&attr_len.to_be_bytes());
+        body.extend_from_slice(&max_stack.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&(code.len() as u32).to_be_bytes());
+        body.extend_from_slice(code);
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&lvt_name_index.to_be_bytes());
+        body.extend_from_slice(&(lvt.len() as u32).to_be_bytes());
+        body.extend_from_slice(&lvt);
+        class_file(pool, &body)
+    }
+
+    #[test]
+    fn event_repository_running_always_takes_empty_branch() {
+        let pool = vec![
+            utf8_entry("running"), // 1
+            utf8_entry("(Ljava/time/Instant;)Ljava/util/List;"), // 2
+            utf8_entry("Code"), // 3
+            utf8_entry("org/polyfrost/polyplus/client/events/EventsRepository"), // 4
+            cp_class(4), // 5
+            utf8_entry("getEnabled"), // 6
+            utf8_entry("()Z"), // 7
+            cp_nat(6, 7), // 8
+            cp_methodref(5, 8), // 9
+        ];
+        let mut code = vec![0u8; 121];
+        code[11..16].copy_from_slice(&[0x2a, 0xb6, 0x00, 9, 0x99]);
+        code[16] = 0x00;
+        code[17] = 0x64;
+        code[120] = 0xb0;
+        let original = class_with_single_method(&pool, 5, 1, 2, 3, 2, &code);
+        let patched = patch_class(EVENTS_REPOSITORY_CLASS, &original)
+            .unwrap()
+            .expect("running should be patched");
+        let parsed = parse_class(EVENTS_REPOSITORY_CLASS, &patched).unwrap();
+        let layout = method_code_attr(
+            &patched,
+            &parsed,
+            "running",
+            "(Ljava/time/Instant;)Ljava/util/List;",
+        )
+        .unwrap();
+        assert_eq!(layout.code_len, 121);
+        let out = &patched[layout.code_start..layout.code_start + layout.code_len];
+        assert_eq!(&out[11..15], &[0x03, 0x00, 0x00, 0x00]);
+        assert_eq!(&out[15..18], &[0x99, 0x00, 0x64]);
+        assert_eq!(
+            patch_class(EVENTS_REPOSITORY_CLASS, &patched).unwrap(),
+            None,
+            "second pass is a no-op"
+        );
+    }
+
+    #[test]
+    fn linked_account_requirement_updates_local_variable_table_length() {
+        let pool = vec![
+            utf8_entry("getMet"),                                              // 1
+            utf8_entry("Code"),                                                // 2
+            utf8_entry("()Z"),                                                 // 3
+            utf8_entry("met"),                                                 // 4
+            utf8_entry("Z"),                                                   // 5
+            utf8_entry("org/polyfrost/polyplus/client/network/http/responses/RequirementProgress"), // 6
+            cp_class(6),                                                       // 7
+            utf8_entry("org/polyfrost/polyplus/client/network/http/responses/RequirementType"), // 8
+            cp_class(8),                                                       // 9
+            utf8_entry("Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;"), // 10
+            utf8_entry("java/util/Objects"),                                   // 11
+            cp_class(11),                                                      // 12
+            utf8_entry("equals"),                                              // 13
+            utf8_entry("(Ljava/lang/Object;Ljava/lang/Object;)Z"),             // 14
+            utf8_entry("LinkedAccount"),                                       // 15
+            utf8_entry("getType"),                                             // 16
+            utf8_entry("()Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;"), // 17
+            cp_nat(4, 5),                                                      // 18
+            cp_fieldref(7, 18),                                                // 19
+            utf8_entry("LocalVariableTable"),                                  // 20
+            utf8_entry("this"),                                                // 21
+            utf8_entry("Lorg/polyfrost/polyplus/client/network/http/responses/RequirementProgress;"), // 22
+        ];
+        let code = vec![0x2a, 0xb4, 0x00, 19, 0xac];
+        let original = class_with_single_method_lvt(
+            &pool,
+            7,
+            1,
+            3,
+            2,
+            1,
+            &code,
+            20,
+            &[
+                (0, 5, 21, 22, 0),
+                (2, 3, 21, 22, 0),
+            ],
+        );
+        let patched = patch_class(REQUIREMENT_PROGRESS_CLASS, &original)
+            .unwrap()
+            .expect("getMet should be patched");
+        let parsed = parse_class(REQUIREMENT_PROGRESS_CLASS, &patched).unwrap();
+        let layout = method_code_attr(&patched, &parsed, "getMet", "()Z").unwrap();
+        assert_eq!(layout.code_len, 16);
+        let code_end = layout.code_start + layout.code_len;
+        assert_eq!(
+            u16::from_be_bytes([patched[code_end], patched[code_end + 1]]),
+            0
+        );
+        let attrs_count_pos = code_end + 2;
+        assert_eq!(
+            u16::from_be_bytes([patched[attrs_count_pos], patched[attrs_count_pos + 1]]),
+            1
+        );
+        let lvt_attr_pos = attrs_count_pos + 2;
+        let lvt_data = lvt_attr_pos + 6;
+        assert_eq!(
+            u16::from_be_bytes([patched[lvt_data], patched[lvt_data + 1]]),
+            2
+        );
+        let first_entry = lvt_data + 2;
+        assert_eq!(
+            u16::from_be_bytes([patched[first_entry], patched[first_entry + 1]]),
+            0
+        );
+        assert_eq!(
+            u16::from_be_bytes([patched[first_entry + 2], patched[first_entry + 3]]),
+            16
+        );
+        let second_entry = first_entry + 10;
+        assert_eq!(
+            u16::from_be_bytes([patched[second_entry + 2], patched[second_entry + 3]]),
+            3
+        );
+        assert_eq!(
+            patch_class(REQUIREMENT_PROGRESS_CLASS, &patched).unwrap(),
+            None,
+            "second pass is a no-op"
+        );
+    }
+
+    #[test]
+    fn requirement_row_link_branch_is_skipped() {
+        let pool = vec![
+            utf8_entry("RequirementRow"),                                     // 1
+            utf8_entry("Code"),                                               // 2
+            utf8_entry("(Lorg/polyfrost/polyplus/client/network/http/responses/RequirementProgress;ZLkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V"), // 3
+            utf8_entry("org/polyfrost/polyplus/client/network/http/responses/RequirementProgress"), // 4
+            cp_class(4),                                                      // 5
+            utf8_entry("getType"),                                            // 6
+            utf8_entry("()Lorg/polyfrost/polyplus/client/network/http/responses/RequirementType;"), // 7
+            cp_nat(6, 7),                                                     // 8
+            cp_methodref(5, 8),                                               // 9
+        ];
+        let mut code = vec![0u8; 1375];
+        code[1366] = 0xb6;
+        code[1367] = 0x00;
+        code[1368] = 9;
+        code[1369] = 0xb2;
+        code[1372] = 0xa6;
+        let original = class_with_single_method(&pool, 5, 1, 3, 2, 2, &code);
+        let patched = patch_class(EVENTS_PAGE_CLASS, &original)
+            .unwrap()
+            .expect("link button branch should be skipped");
+        let parsed = parse_class(EVENTS_PAGE_CLASS, &patched).unwrap();
+        let layout = method_code_attr(
+            &patched,
+            &parsed,
+            "RequirementRow",
+            "(Lorg/polyfrost/polyplus/client/network/http/responses/RequirementProgress;ZLkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V",
+        )
+        .unwrap();
+        let out = &patched[layout.code_start..layout.code_start + layout.code_len];
+        assert_eq!(&out[1366..1369], &[0x57, 0x01, 0x00]);
+        assert_eq!(
+            patch_class(EVENTS_PAGE_CLASS, &patched).unwrap(),
+            None,
+            "second pass is a no-op"
+        );
+    }
+
+    #[test]
+    fn account_switcher_discord_link_row_is_removed() {
+        let pool = vec![
+            utf8_entry("ConnectedRows"), // 1
+            utf8_entry("(Lorg/polyfrost/polyplus/client/gui/AccountsPanelState;Landroidx/compose/runtime/Composer;I)V"), // 2
+            utf8_entry("Code"), // 3
+            utf8_entry("org/polyfrost/polyplus/client/gui/AccountSwitcherKt"), // 4
+            cp_class(4), // 5
+            utf8_entry("DiscordRow"), // 6
+            utf8_entry("(Landroidx/compose/runtime/Composer;I)V"), // 7
+            cp_nat(6, 7), // 8
+            cp_methodref(5, 8), // 9
+            utf8_entry("org/polyfrost/polyplus/client/launcher/OneLauncherAccounts$Account"), // 10
+            cp_class(10), // 11
+            utf8_entry("getMicrosoft"), // 12
+            utf8_entry("()Z"), // 13
+            cp_nat(12, 13), // 14
+            cp_methodref(11, 14), // 15
+        ];
+        let mut code = vec![0u8; 610];
+        code[493..501].copy_from_slice(&[
+            0x19, 0x05, 0xb6, 0x00, 15, 0x9a, 0x00, 0x53,
+        ]);
+        code[596] = 0x2b;
+        code[597] = 0x03;
+        code[598] = 0xb8;
+        code[599] = 0x00;
+        code[600] = 9;
+        let original = class_with_single_method(&pool, 5, 1, 2, 3, 2, &code);
+        let patched = patch_class(ACCOUNT_SWITCHER_CLASS, &original)
+            .unwrap()
+            .expect("discord link row should be hidden");
+        let parsed = parse_class(ACCOUNT_SWITCHER_CLASS, &patched).unwrap();
+        let layout = method_code_attr(
+            &patched,
+            &parsed,
+            "ConnectedRows",
+            "(Lorg/polyfrost/polyplus/client/gui/AccountsPanelState;Landroidx/compose/runtime/Composer;I)V",
+        )
+        .unwrap();
+        let out = &patched[layout.code_start..layout.code_start + layout.code_len];
+        assert_eq!(&out[493..498], &[0x04, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(&out[498..501], &[0x9a, 0x00, 0x53]);
+        assert_eq!(&out[598..601], &[0x57, 0x57, 0x00]);
+        assert_eq!(&out[596..598], &[0x2b, 0x03]);
+        assert_eq!(
+            patch_class(ACCOUNT_SWITCHER_CLASS, &patched).unwrap(),
+            None,
+            "second pass is a no-op"
+        );
+    }
+
+    #[test]
+    fn header_wordmark_uses_raster_logo_via_themed_icon() {
+        let desc = "(Ljava/lang/String;JFLandroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V";
+        let pool = vec![
+            utf8_entry("Wordmark"),                  // 1
+            utf8_entry(desc),                        // 2
+            utf8_entry("Code"),                      // 3
+            utf8_entry("logo"),                      // 4
+            string_entry(4),                         // 5
+            utf8_entry("org/polyfrost/polyplus/client/gui/lobbyshell/LobbyKitKt"), // 6
+            cp_class(6),                             // 7
+            utf8_entry("LobbyIcon-BazWgJc"),         // 8
+            utf8_entry(desc),                        // 9
+            cp_nat(8, 9),                            // 10
+            cp_methodref(7, 10),                     // 11
+            utf8_entry("org/polyfrost/polyplus/client/gui/PolyPlusShapesKt"), // 12
+            cp_class(12),                            // 13
+        ];
+        let mut code = vec![0u8; 1010];
+        code[977] = 0x12;
+        code[978] = 5;
+        code[1001] = 0xb8;
+        code[1002] = 0;
+        code[1003] = 11;
+        let original = class_with_single_method(&pool, 7, 1, 2, 3, 2, &code);
+        let patched = patch_class(MENU_CHROME_CLASS, &original)
+            .unwrap()
+            .expect("wordmark logo should be patched");
+        let parsed = parse_class(MENU_CHROME_CLASS, &patched).unwrap();
+        let layout = method_code_attr(&patched, &parsed, "Wordmark", desc).unwrap();
+        assert_eq!(layout.code_len, 1010);
+        let out = &patched[layout.code_start..layout.code_start + layout.code_len];
+        assert_eq!(&out[977..979], &[0x12, 5]);
+        assert_eq!(out[1001], 0xb8);
+        let new_ref = u16::from_be_bytes([out[1002], out[1003]]);
+        assert_ne!(new_ref, 11);
+        let entry = parsed.entries[new_ref as usize].as_ref().unwrap();
+        assert_eq!(entry.tag, 10);
+        let class_entry = parsed.entries[entry.u16_at(1) as usize].as_ref().unwrap();
+        assert_eq!(
+            cp_class_name(&parsed, entry.u16_at(1) as usize),
+            Some("org/polyfrost/polyplus/client/gui/PolyPlusShapesKt")
+        );
+        let nat = parsed.entries[entry.u16_at(3) as usize].as_ref().unwrap();
+        assert_eq!(cp_utf8(&parsed, nat.u16_at(1) as usize), Some("ThemedIcon-BazWgJc"));
+        assert_eq!(cp_utf8(&parsed, nat.u16_at(3) as usize), Some(desc));
+        let _ = class_entry;
+        let string_entry_ref = parsed.entries[5].as_ref().unwrap();
+        assert_eq!(
+            cp_utf8(&parsed, string_entry_ref.u16_at(1) as usize),
+            Some(MAIN_MENU_LOGO_PNG)
+        );
+        assert_eq!(
+            patch_class(MENU_CHROME_CLASS, &patched).unwrap(),
+            None,
+            "second pass is a no-op"
+        );
+    }
+
+    #[test]
+    fn local_skin_override_patch_keeps_for_player_verifiable() {
+        let class_name = "org/polyfrost/polyplus/client/cosmetics/LocalSkinOverride.class";
+        let pool = vec![
+            utf8_entry("org/polyfrost/polyplus/client/cosmetics/LocalSkinOverride"), // 1
+            cp_class(1),                                                            // 2
+            utf8_entry("forPlayer"),                                                // 3
+            utf8_entry("(Ljava/util/UUID;)Lorg/polyfrost/polyplus/client/gui/preview/PreviewSkin;"), // 4
+            utf8_entry("Code"),                                                     // 5
+            utf8_entry("kotlin/jvm/internal/Intrinsics"),                           // 6
+            cp_class(6),                                                            // 7
+            utf8_entry("checkNotNullParameter"),                                    // 8
+            utf8_entry("(Ljava/lang/Object;Ljava/lang/String;)V"),                  // 9
+            cp_nat(8, 9),                                                           // 10
+            cp_methodref(7, 10),                                                    // 11
+        ];
+        // Original 2.7.x Kotlin bytecode: 14 straight-line bytes, no frames.
+        let original_code = [
+            0x2a, 0x12, 0x11, 0xb8, 0x00, 0x0b, 0xb2, 0x00, 0x00, 0x2a, 0xb6, 0x00, 0x00, 0xb0,
+        ];
+        let mut bytes = class_with_single_method(&pool, 2, 3, 4, 5, 2, &original_code);
+        assert!(patch_local_skin_override(class_name, &mut bytes).unwrap());
+        let parsed = parse_class(class_name, &bytes).unwrap();
+        let (start, len) = method_code_range(&bytes, &parsed, "forPlayer").unwrap();
+        assert_eq!(len, 14);
+        let code = &bytes[start..start + len];
+        let bridge = cp_method_ref(
+            &parsed,
+            "org/polyfrost/polyplus/client/cosmetics/RemoteSkinBridge",
+            "forPlayer",
+            "(Ljava/util/UUID;)Lorg/polyfrost/polyplus/client/gui/preview/PreviewSkin;",
+        )
+        .expect("bridge method ref is present");
+        assert_eq!(&code[0..6], &original_code[0..6]);
+        assert_eq!(code[6], 0x2a);
+        assert_eq!(code[7], 0xb8);
+        assert_eq!(u16::from_be_bytes([code[8], code[9]]) as usize, bridge);
+        // Padding nops must sit before the final areturn: bytes after an
+        // unconditional return are dead code that the verifier rejects
+        // without a StackMapTable frame.
+        assert_eq!(&code[10..14], &[0x00, 0x00, 0x00, 0xb0]);
+        assert!(
+            !patch_local_skin_override(class_name, &mut bytes).unwrap(),
+            "second pass is a no-op"
+        );
+
+        // Legacy broken layout (areturn followed by three dead nops) is repaired.
+        let mut legacy = bytes.clone();
+        let legacy_parsed = parse_class(class_name, &legacy).unwrap();
+        let (legacy_start, _) = method_code_range(&legacy, &legacy_parsed, "forPlayer").unwrap();
+        legacy[legacy_start + 10] = 0xb0;
+        legacy[legacy_start + 11] = 0x00;
+        legacy[legacy_start + 12] = 0x00;
+        legacy[legacy_start + 13] = 0x00;
+        assert!(patch_local_skin_override(class_name, &mut legacy).unwrap());
+        let legacy_parsed = parse_class(class_name, &legacy).unwrap();
+        let (legacy_start, legacy_len) =
+            method_code_range(&legacy, &legacy_parsed, "forPlayer").unwrap();
+        assert_eq!(legacy_len, 14);
+        assert_eq!(
+            &legacy[legacy_start + 10..legacy_start + 14],
+            &[0x00, 0x00, 0x00, 0xb0]
+        );
+        assert!(!patch_local_skin_override(class_name, &mut legacy).unwrap());
     }
 
     fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {

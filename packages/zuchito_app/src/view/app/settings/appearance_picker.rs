@@ -8,7 +8,7 @@ use freya::prelude::*;
 
 use super::appearance::ThemeFileMenu;
 use crate::AppAssets;
-use crate::components::{Icon, IconType, open_menu_at};
+use crate::components::{AssetImage, Icon, IconType, open_menu_at};
 use crate::hooks::{Actions, use_dispatch};
 use crate::i18n::t;
 use crate::theme::{
@@ -228,12 +228,19 @@ fn quiet_outline() -> Color {
 const STYLE_CARD_MIN_W: f32 = 280.;
 
 /// Two columns until the first layout pass reports the real width
-fn style_columns(width: f32, gap: f32) -> usize {
+fn style_columns_for(width: f32, gap: f32, min_width: f32) -> usize {
     if width <= 0. {
         return 2;
     }
-    (((width + gap) / (STYLE_CARD_MIN_W + gap)).floor() as usize).max(1)
+    (((width + gap) / (min_width + gap)).floor() as usize).max(1)
 }
+
+fn style_columns(width: f32, gap: f32) -> usize {
+    style_columns_for(width, gap, STYLE_CARD_MIN_W)
+}
+
+/// Narrow preview tiles used during onboarding so every built-in style fits in one row
+const STYLE_TILE_MIN_W: f32 = 188.;
 
 pub(crate) fn style_picker(theme_id: &str, dense: bool, manage: bool) -> impl IntoElement {
     let (family, mode) = split_theme(theme_id);
@@ -272,6 +279,8 @@ pub(crate) fn style_picker(theme_id: &str, dense: bool, manage: bool) -> impl In
     let mut width = use_state(|| 0f32);
     let columns = if manage {
         style_columns(*width.read(), gap)
+    } else if dense {
+        style_columns_for(*width.read(), gap, STYLE_TILE_MIN_W).clamp(1, style_count)
     } else {
         style_count.clamp(1, 2)
     };
@@ -591,6 +600,12 @@ fn selection_mark(selected: bool) -> Element {
 /// One of the launcher's own icons, picked from the previewed theme's icon set rather than
 /// the active one so each card shows its own style
 fn theme_icon(theme: &Theme, name: &str, size: f32, color: Color) -> Element {
+    // The Zuchito icon is a full-colour raster mark, kept identical across icon packs
+    // instead of being swapped for an old monochrome letter glyph.
+    if name == "icon-logo" {
+        let _ = (theme, color);
+        return AssetImage::new("icons/icon-logo.png", size).into_element();
+    }
     let pixel_path = format!("icons/pixel/{name}.svg");
     let path = if theme.pixel_icons && AppAssets::get(&pixel_path).is_some() {
         pixel_path
@@ -641,15 +656,7 @@ fn miniature(theme: &Theme, pixel: bool, dense: bool) -> Element {
             } else {
                 FontWeight::BOLD
             }),
-        )
-        .maybe_child(is_christmas(theme).then(|| {
-            rect()
-                .horizontal()
-                .width(Size::fill())
-                .main_align(Alignment::End)
-                .child(festive_lights())
-                .into_element()
-        }));
+        );
 
     let instance = rect()
         .horizontal()
@@ -665,14 +672,7 @@ fn miniature(theme: &Theme, pixel: bool, dense: bool) -> Element {
         })
         .corner_radius(radius(8.))
         .background(palette.card.0)
-        .border(border_all_color(
-            1.,
-            if is_christmas(theme) {
-                Color::from_rgb(245, 197, 66).with_a(110)
-            } else {
-                palette.border.0
-            },
-        ))
+        .border(border_all_color(1., palette.border.0))
         .maybe_child((!dense).then(|| {
             rect()
                 .width(Size::px(30.))
@@ -709,30 +709,6 @@ fn miniature(theme: &Theme, pixel: bool, dense: bool) -> Element {
         .background(palette.page.0)
         .child(top_bar)
         .child(instance)
-        .into_element()
-}
-
-/// A tiny string of Christmas bulbs drawn in the Christmas style card previews
-fn festive_lights() -> Element {
-    const BULBS: [(u8, u8, u8); 5] = [
-        (245, 197, 66),
-        (198, 40, 40),
-        (62, 155, 95),
-        (245, 230, 200),
-        (245, 197, 66),
-    ];
-    rect()
-        .horizontal()
-        .cross_align(Alignment::Center)
-        .spacing(3.)
-        .children(BULBS.map(|(r, g, b)| {
-            rect()
-                .width(Size::px(4.))
-                .height(Size::px(4.))
-                .corner_radius(CornerRadius::new_all(2.))
-                .background(Color::from_rgb(r, g, b))
-                .into_element()
-        }))
         .into_element()
 }
 

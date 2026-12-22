@@ -1,3 +1,17 @@
+## 2.17.0 (2026-12-22)
+
+### Features
+
+- Added a clean dark Winter theme with a smooth, non-blocking falling-snow overlay
+- Added Settings -> About -> Updates with current version, update checks, release notes, and a Download Update action
+- Added update notifications and a notification bell badge styled to match the active theme
+- Updated the Winter home dashboard, navigation bar, setup wizard, and theme previews with flat matte surfaces and muted crimson accents
+
+### Fixes
+
+- Removed the PolyPlus Advent Calendar badge, interactions, and in-game holiday event overlays
+- Updated the cosmetic sync backend endpoint used by release builds
+
 ## 2.16.0 (2026-12-17)
 
 ### Features

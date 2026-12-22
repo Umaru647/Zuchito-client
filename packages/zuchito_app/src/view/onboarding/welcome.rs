@@ -1,14 +1,15 @@
 use freya::animation::*;
 use freya::prelude::*;
 
+use crate::components::IconType;
 use crate::hooks::use_onboarding_selection;
 use crate::i18n::t;
 use crate::routes::Route;
-use crate::theme::{colors, text_size};
-use crate::view::onboarding::onboarding_nav;
+use crate::theme::{colors, rounded, text_size};
+use crate::view::onboarding::{onboarding_hero_page, onboarding_illustration, onboarding_nav};
 
-const SOFT_EDGE: f32 = 12.;
-const TITLE_SHARE: f32 = 0.7;
+const SOFT_EDGE: f32 = 14.;
+const TITLE_SHARE: f32 = 0.68;
 
 #[derive(PartialEq)]
 pub struct OnboardingWelcome;
@@ -37,43 +38,75 @@ impl Component for OnboardingWelcome {
         use_side_effect_with_deps(&rest, move |&rest| chrome.set_if_modified(rest));
         use_drop(move || chrome.set_if_modified(1.));
 
-        rect()
+        let accent = colors::brand();
+
+        let content = rect()
             .vertical()
             .width(Size::fill())
-            .height(Size::fill())
-            .content(Content::Flex)
+            .max_width(Size::px(620.))
+            .spacing(16.)
             .child(
                 rect()
-                    .vertical()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .center()
-                    .spacing(16.)
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(8.)
                     .child(
-                        label()
-                            .text(t("zuchito.onboarding.welcome.title"))
-                            .font_size(text_size(56.))
-                            .font_weight(FontWeight::BOLD)
-                            .color(write_on(colors::fg_primary(), written)),
+                        rect()
+                            .width(Size::px(44.))
+                            .height(Size::px(4.))
+                            .corner_radius(rounded(999.))
+                            .background(accent),
                     )
                     .child(
-                        label()
-                            .text(t("zuchito.onboarding.welcome.subtitle"))
-                            .font_size(text_size(18.))
-                            .color(colors::fg_secondary())
-                            .opacity(rest),
+                        rect()
+                            .width(Size::px(7.))
+                            .height(Size::px(7.))
+                            .corner_radius(rounded(999.))
+                            .background(accent.with_a(150)),
                     ),
             )
             .child(
-                rect()
+                label()
+                    .text(t("zuchito.onboarding.welcome.title"))
+                    .font_size(text_size(44.))
+                    .font_weight(FontWeight::BOLD)
                     .width(Size::fill())
-                    .opacity(rest)
-                    .child(onboarding_nav(None, next, true)),
+                    .color(title_fill(written)),
             )
+            .child(
+                label()
+                    .text(t("zuchito.onboarding.welcome.subtitle"))
+                    .font_size(text_size(17.))
+                    .width(Size::fill())
+                    .color(colors::fg_secondary())
+                    .opacity(rest),
+            )
+            .into_element();
+
+        onboarding_hero_page(
+            onboarding_illustration(IconType::IconLogo),
+            content,
+            rect()
+                .width(Size::fill())
+                .opacity(rest)
+                .child(onboarding_nav(None, next, true)),
+        )
     }
 }
 
-fn write_on(color: Color, written: f32) -> Fill {
+fn title_fill(written: f32) -> Fill {
+    if written < 1. {
+        return wipe(colors::fg_primary(), written);
+    }
+    let (from, to) = (colors::fg_primary(), colors::brand());
+    LinearGradient::new()
+        .angle(0.)
+        .stop((from, 0.))
+        .stop((to, 100.))
+        .into()
+}
+
+fn wipe(color: Color, written: f32) -> Fill {
     if written >= 1. {
         return color.into();
     }

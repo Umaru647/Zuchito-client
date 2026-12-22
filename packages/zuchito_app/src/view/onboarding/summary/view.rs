@@ -1,13 +1,16 @@
 use freya::prelude::*;
 use freya::router::RouterContext;
 
-use crate::components::{ART_PREVIEW_EDGE, Button, DynamicArt, Icon, IconType, ScrollArea};
+use crate::components::{ART_PREVIEW_EDGE, DynamicArt, IconType, ScrollArea};
 use crate::hooks::ClusterBundles;
 use crate::i18n::{t, tf};
 use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
 use crate::ui::border_all_color;
-use crate::view::onboarding::{onboarding_illustration, onboarding_slide, step_heading};
+use crate::view::onboarding::{
+    onboarding_fill_page, onboarding_footer, onboarding_illustration, onboarding_primary_button,
+    onboarding_secondary_button, onboarding_slide, step_heading,
+};
 
 pub(super) struct SummaryView<'a> {
     pub items: &'a [ClusterBundles],
@@ -154,76 +157,52 @@ pub(super) fn summary_view(
         )
         .maybe_child(failure.map(|reason| failure_notice(&reason)));
 
+    let footer = onboarding_footer()
+        .child(if failed {
+            onboarding_secondary_button(
+                t("zuchito.onboarding.summary.continue_anyway"),
+                176.,
+                ready && !finishing,
+                None,
+                on_continue,
+            )
+        } else {
+            onboarding_secondary_button(
+                t("zuchito.common.back"),
+                116.,
+                !finishing,
+                None,
+                move |_| {
+                    let _ = RouterContext::get().replace(Route::OnboardingPreferences {});
+                },
+            )
+        })
+        .child(onboarding_primary_button(
+            if failed {
+                t("zuchito.common.try_again")
+            } else {
+                t("zuchito.onboarding.summary.finish")
+            },
+            156.,
+            ready && !finishing,
+            Some(if failed {
+                IconType::RefreshCw01
+            } else {
+                IconType::Check
+            }),
+            on_finish,
+        ));
+
     rect()
         .vertical()
         .width(Size::fill())
         .height(Size::fill())
         .content(Content::Flex)
-        .child(onboarding_slide(
-            rect()
-                .horizontal()
-                .width(Size::fill())
-                .height(Size::fill())
-                .content(Content::Flex)
-                .child(
-                    rect()
-                        .width(Size::flex(1.0))
-                        .height(Size::fill())
-                        .center()
-                        .padding(Gaps::new_all(48.))
-                        .child(onboarding_illustration(IconType::OnboardingComplete)),
-                )
-                .child(
-                    rect()
-                        .vertical()
-                        .width(Size::flex(1.0))
-                        .height(Size::fill())
-                        .content(Content::Flex)
-                        .padding(Gaps::new(48., 80., 24., 24.))
-                        .child(content),
-                ),
-        ))
-        .child(
-            rect()
-                .horizontal()
-                .width(Size::fill())
-                .main_align(Alignment::End)
-                .cross_align(Alignment::Center)
-                .spacing(12.)
-                .padding(Gaps::new(0., 40., 32., 40.))
-                .child(if failed {
-                    Button::new()
-                        .secondary()
-                        .width(Size::px(180.))
-                        .enabled(ready && !finishing)
-                        .on_press(on_continue)
-                        .text(t("zuchito.onboarding.summary.continue_anyway"))
-                        .into_element()
-                } else {
-                    Button::new()
-                        .secondary()
-                        .width(Size::px(128.))
-                        .enabled(!finishing)
-                        .on_press(move |_| {
-                            let _ = RouterContext::get().replace(Route::OnboardingPreferences {});
-                        })
-                        .text(t("zuchito.common.back"))
-                        .into_element()
-                })
-                .child(
-                    Button::new()
-                        .primary()
-                        .width(Size::px(160.))
-                        .enabled(ready && !finishing)
-                        .on_press(on_finish)
-                        .text(if failed {
-                            t("zuchito.common.try_again")
-                        } else {
-                            t("zuchito.onboarding.summary.finish")
-                        })
-                        .child(Icon::new(IconType::Check).size(16.)),
-                ),
-        )
+        .child(onboarding_slide(onboarding_fill_page(
+            onboarding_illustration(IconType::OnboardingComplete),
+            content,
+            footer,
+        )))
         .child(prefetch_art(items))
 }
 
@@ -296,11 +275,11 @@ fn summary_section(title: &str, note: Option<&str>, rows: Vec<Element>) -> impl 
             rect()
                 .vertical()
                 .width(Size::fill())
-                .spacing(2.)
-                .corner_radius(rounded(12.))
-                .background(colors::page_elevated())
+                .corner_radius(rounded(14.))
+                .overflow(Overflow::Clip)
+                .background(colors::card())
                 .border(border_all_color(1., colors::component_border()))
-                .padding(Gaps::new_symmetric(6., 4.))
+                .padding(Gaps::new_symmetric(4., 4.))
                 .children(rows),
         )
         .into_element()
@@ -312,7 +291,7 @@ fn summary_line(label_text: &str, value: &str) -> Element {
         .width(Size::fill())
         .content(Content::Flex)
         .cross_align(Alignment::Center)
-        .padding(Gaps::new_symmetric(10., 12.))
+        .padding(Gaps::new_symmetric(11., 14.))
         .child(
             rect().width(Size::flex(1.0)).child(
                 label()
